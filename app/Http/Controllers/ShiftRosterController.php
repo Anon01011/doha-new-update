@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use App\Mail\EmployeeRosterMail;
 use Illuminate\Support\Facades\Mail;
 use App\Services\WeeklyOffService;
+use App\Services\ShiftTimingService;
 use App\Models\Setting;
 use App\Jobs\SendWhatsAppRosterNotification;
 use App\Jobs\SendRosterSmsNotification;
@@ -34,25 +35,7 @@ class ShiftRosterController extends Controller
      */
     public function formatShiftTimeRange(?string $startTime, ?string $endTime): string
     {
-        if (empty($startTime) || empty($endTime)) {
-            return '';
-        }
-
-        try {
-            $startClean = trim(substr($startTime, 0, 5));
-            $startFormatted = Carbon::createFromFormat('H:i', $startClean)->format('g:i A');
-        } catch (\Throwable $e) {
-            $startFormatted = $startTime;
-        }
-
-        try {
-            $endClean = trim(substr($endTime, 0, 5));
-            $endFormatted = Carbon::createFromFormat('H:i', $endClean)->format('g:i A');
-        } catch (\Throwable $e) {
-            $endFormatted = $endTime;
-        }
-
-        return "{$startFormatted} - {$endFormatted}";
+        return ShiftTimingService::formatShiftTimeRange($startTime, $endTime);
     }
 
     /**
@@ -60,63 +43,7 @@ class ShiftRosterController extends Controller
      */
     public function getShiftTemplates($companyId = null): array
     {
-        $shifts = [
-            'morning' => [
-                'name'          => 'Morning Shift',
-                'type'          => 'Morning',
-                'start_default' => '06:00',
-                'end_default'   => '14:00',
-            ],
-            'evening' => [
-                'name'          => 'Evening Shift',
-                'type'          => 'Evening',
-                'start_default' => '14:00',
-                'end_default'   => '22:00',
-            ],
-            'night' => [
-                'name'          => 'Night Shift',
-                'type'          => 'Night',
-                'start_default' => '22:00',
-                'end_default'   => '06:00',
-            ],
-            'full_day' => [
-                'name'          => 'Full Day',
-                'type'          => 'Full Day',
-                'start_default' => '08:00',
-                'end_default'   => '17:00',
-            ],
-            'half_day' => [
-                'name'          => 'Half Day',
-                'type'          => 'Half Day',
-                'start_default' => '08:00',
-                'end_default'   => '12:00',
-            ],
-        ];
-
-        $templates = [];
-        foreach ($shifts as $key => $meta) {
-            $start = Setting::get("shift_{$key}_start", $meta['start_default'], $companyId);
-            $end   = Setting::get("shift_{$key}_end", $meta['end_default'], $companyId);
-            $timeRange = $this->formatShiftTimeRange($start, $end);
-
-            $templates[$key] = [
-                'name'       => $meta['name'],
-                'time'       => $timeRange,
-                'start_time' => $start,
-                'end_time'   => $end,
-                'type'       => $meta['type'],
-            ];
-        }
-
-        $templates['custom'] = [
-            'name'       => 'Custom',
-            'time'       => '',
-            'start_time' => '',
-            'end_time'   => '',
-            'type'       => '',
-        ];
-
-        return $templates;
+        return ShiftTimingService::getTemplates($companyId ? (int) $companyId : null);
     }
 
     public function index(Request $request)
@@ -295,43 +222,49 @@ class ShiftRosterController extends Controller
             }
 
             $shiftTemplates = $this->getShiftTemplates($effectiveCompanyId);
+            $globalShiftTemplates = $this->getShiftTemplates(null);
+            $branchHasCustomShifts = ShiftTimingService::branchHasCustomShifts($effectiveCompanyId ? (int) $effectiveCompanyId : null);
 
             if (($request->wantsJson() || $request->ajax()) && !$request->header('X-Inertia')) {
                 return response()->json([
-                    'companies'          => $companies,
-                    'departments'        => $departments,
-                    'employees'          => $employees,
-                    'rosters'            => $rosters instanceof \Illuminate\Support\Collection ? $rosters->values() : $rosters,
-                    'week_start'         => $currentWeekStart,
-                    'company_id'         => $effectiveCompanyId,
-                    'department_id'      => $department_id,
-                    'shiftTemplates'     => $shiftTemplates,
-                    'shiftTypes'         => $shiftTypes,
-                    'userRole'           => $user->role,
-                    'canApprove'         => $canApprove,
-                    'canManageRosters'   => $canManageRosters,
-                    'multiCompanyMode'   => $multiCompanyMode,
-                    'assignedCompanyIds' => $assignedCompanyIds->values()->all(),
-                    'weekApprovalStatus' => $weekApprovalStatus,
+                    'companies'             => $companies,
+                    'departments'           => $departments,
+                    'employees'             => $employees,
+                    'rosters'               => $rosters instanceof \Illuminate\Support\Collection ? $rosters->values() : $rosters,
+                    'week_start'            => $currentWeekStart,
+                    'company_id'            => $effectiveCompanyId,
+                    'department_id'         => $department_id,
+                    'shiftTemplates'        => $shiftTemplates,
+                    'globalShiftTemplates'  => $globalShiftTemplates,
+                    'branchHasCustomShifts' => $branchHasCustomShifts,
+                    'shiftTypes'            => $shiftTypes,
+                    'userRole'              => $user->role,
+                    'canApprove'            => $canApprove,
+                    'canManageRosters'      => $canManageRosters,
+                    'multiCompanyMode'      => $multiCompanyMode,
+                    'assignedCompanyIds'    => $assignedCompanyIds->values()->all(),
+                    'weekApprovalStatus'    => $weekApprovalStatus,
                 ]);
             }
 
             return Inertia::render('ShiftRoster/Index', [
-                'companies'          => $companies,
-                'departments'        => $departments,
-                'employees'          => $employees,
-                'rosters'            => $rosters instanceof \Illuminate\Support\Collection ? $rosters->values() : $rosters,
-                'week_start'         => $currentWeekStart,
-                'company_id'         => $effectiveCompanyId,
-                'department_id'      => $department_id,
-                'shiftTemplates'     => $shiftTemplates,
-                'shiftTypes'         => $shiftTypes,
-                'userRole'           => $user->role,
-                'canApprove'         => $canApprove,
+                'companies'             => $companies,
+                'departments'           => $departments,
+                'employees'             => $employees,
+                'rosters'               => $rosters instanceof \Illuminate\Support\Collection ? $rosters->values() : $rosters,
+                'week_start'            => $currentWeekStart,
+                'company_id'            => $effectiveCompanyId,
+                'department_id'         => $department_id,
+                'shiftTemplates'        => $shiftTemplates,
+                'globalShiftTemplates'  => $globalShiftTemplates,
+                'branchHasCustomShifts' => $branchHasCustomShifts,
+                'shiftTypes'            => $shiftTypes,
+                'userRole'              => $user->role,
+                'canApprove'            => $canApprove,
                 'canManageRosters'      => $canManageRosters,
                 'multiCompanyMode'      => $multiCompanyMode,
                 'assignedCompanyIds'    => $assignedCompanyIds->values()->all(),
-                'weekApprovalStatus' => $weekApprovalStatus,
+                'weekApprovalStatus'    => $weekApprovalStatus,
             ]);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
             throw $e;
@@ -456,28 +389,36 @@ class ShiftRosterController extends Controller
                 ->orderBy('sort_order')
                 ->pluck('value');
 
+            $shiftTemplates = $this->getShiftTemplates($company_id);
+            $globalShiftTemplates = $this->getShiftTemplates(null);
+            $branchHasCustomShifts = ShiftTimingService::branchHasCustomShifts($company_id ? (int) $company_id : null);
+
             if (($request->wantsJson() || $request->ajax()) && !$request->header('X-Inertia')) {
                 return response()->json([
-                    'companies'          => $companies,
-                    'departments'        => $departments,
-                    'employees'          => $employees,
-                    'shiftTemplates'     => $this->getShiftTemplates($company_id),
-                    'selectedCompany'    => $selectedCompany,
-                    'selectedDepartment' => $selectedDepartment,
-                    'shiftTypes'         => $shiftTypes,
-                    'approvedLeaves'     => $approvedLeaves,
+                    'companies'             => $companies,
+                    'departments'           => $departments,
+                    'employees'             => $employees,
+                    'shiftTemplates'        => $shiftTemplates,
+                    'globalShiftTemplates'  => $globalShiftTemplates,
+                    'branchHasCustomShifts' => $branchHasCustomShifts,
+                    'selectedCompany'       => $selectedCompany,
+                    'selectedDepartment'    => $selectedDepartment,
+                    'shiftTypes'            => $shiftTypes,
+                    'approvedLeaves'        => $approvedLeaves,
                 ]);
             }
 
             return Inertia::render('ShiftRoster/Create', [
-                'companies'          => $companies,
-                'departments'        => $departments,
-                'employees'          => $employees,
-                'shiftTemplates'     => $this->getShiftTemplates($company_id),
-                'selectedCompany'    => $selectedCompany,
-                'selectedDepartment' => $selectedDepartment,
-                'shiftTypes'         => $shiftTypes,
-                'approvedLeaves'     => $approvedLeaves,
+                'companies'             => $companies,
+                'departments'           => $departments,
+                'employees'             => $employees,
+                'shiftTemplates'        => $shiftTemplates,
+                'globalShiftTemplates'  => $globalShiftTemplates,
+                'branchHasCustomShifts' => $branchHasCustomShifts,
+                'selectedCompany'       => $selectedCompany,
+                'selectedDepartment'    => $selectedDepartment,
+                'shiftTypes'            => $shiftTypes,
+                'approvedLeaves'        => $approvedLeaves,
             ]);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
             throw $e;
@@ -723,9 +664,11 @@ class ShiftRosterController extends Controller
                 ->pluck('value');
 
             return Inertia::render('ShiftRoster/Edit', [
-                'roster' => $shiftRoster,
-                'shiftTemplates' => $this->getShiftTemplates($shiftRoster->company_id),
-                'shiftTypes' => $shiftTypes,
+                'roster'                => $shiftRoster,
+                'shiftTemplates'        => $this->getShiftTemplates($shiftRoster->company_id),
+                'globalShiftTemplates'  => $this->getShiftTemplates(null),
+                'branchHasCustomShifts' => ShiftTimingService::branchHasCustomShifts($shiftRoster->company_id ? (int) $shiftRoster->company_id : null),
+                'shiftTypes'            => $shiftTypes,
             ]);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
             throw $e;

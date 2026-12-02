@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import Avatar from '@/Components/Avatar';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
-import { FiCopy, FiCheck, FiInfo } from 'react-icons/fi';
+import ShiftTimeClockPickerModal from '@/Components/ShiftTimeClockPickerModal';
+import { FiCopy, FiCheck, FiInfo, FiClock } from 'react-icons/fi';
 import { FaExclamationTriangle } from 'react-icons/fa';
 
 const formatDate = (date) => {
@@ -88,6 +89,8 @@ export default function Index({
     company_id,
     department_id,
     shiftTemplates: initialShiftTemplates = {},
+    globalShiftTemplates: initialGlobalShiftTemplates = {},
+    branchHasCustomShifts: initialBranchHasCustomShifts = false,
     shiftTypes = [],
     userRole = 'admin',
     canApprove = false,
@@ -109,6 +112,10 @@ export default function Index({
     const [rosters, setRosters] = useState(initialRosters || []);
     const [departments, setDepartments] = useState(initialDepartments || []);
     const [shiftTemplates, setShiftTemplates] = useState(initialShiftTemplates || {});
+    const [globalShiftTemplates, setGlobalShiftTemplates] = useState(initialGlobalShiftTemplates || {});
+    const [branchHasCustomShifts, setBranchHasCustomShifts] = useState(Boolean(initialBranchHasCustomShifts));
+    const [templateSource, setTemplateSource] = useState(initialBranchHasCustomShifts ? 'branch' : 'global');
+    const [showClockPickerModal, setShowClockPickerModal] = useState(false);
     const [weekApprovalStatus, setWeekApprovalStatus] = useState(initialWeekApprovalStatus || null);
 
     // Sync state with incoming Inertia props
@@ -116,7 +123,20 @@ export default function Index({
     useEffect(() => { setRosters(initialRosters || []); }, [initialRosters]);
     useEffect(() => { setDepartments(initialDepartments || []); }, [initialDepartments]);
     useEffect(() => { setShiftTemplates(initialShiftTemplates || {}); }, [initialShiftTemplates]);
+    useEffect(() => { setGlobalShiftTemplates(initialGlobalShiftTemplates || {}); }, [initialGlobalShiftTemplates]);
+    useEffect(() => {
+        const hasCustom = Boolean(initialBranchHasCustomShifts);
+        setBranchHasCustomShifts(hasCustom);
+        setTemplateSource(hasCustom ? 'branch' : 'global');
+    }, [initialBranchHasCustomShifts]);
     useEffect(() => { setWeekApprovalStatus(initialWeekApprovalStatus || null); }, [initialWeekApprovalStatus]);
+
+    const activeShiftTemplates = useMemo(() => {
+        if (templateSource === 'global' && Object.keys(globalShiftTemplates || {}).length > 0) {
+            return globalShiftTemplates;
+        }
+        return shiftTemplates || {};
+    }, [templateSource, globalShiftTemplates, shiftTemplates]);
     const [showAdvancedActions, setShowAdvancedActions] = useState(false);
     const toolkitRef = useRef(null);
     const [searchTerm, setSearchTerm] = useState('');
@@ -250,6 +270,12 @@ export default function Index({
                 if (res.data.departments) setDepartments(res.data.departments);
                 if (res.data.weekApprovalStatus !== undefined) setWeekApprovalStatus(res.data.weekApprovalStatus);
                 if (res.data.shiftTemplates) setShiftTemplates(res.data.shiftTemplates);
+                if (res.data.globalShiftTemplates) setGlobalShiftTemplates(res.data.globalShiftTemplates);
+                if (res.data.branchHasCustomShifts !== undefined) {
+                    const hasCustom = Boolean(res.data.branchHasCustomShifts);
+                    setBranchHasCustomShifts(hasCustom);
+                    setTemplateSource(hasCustom ? 'branch' : 'global');
+                }
 
                 // Update URL query parameters silently without refreshing page
                 if (typeof window !== 'undefined' && window.history) {
@@ -396,7 +422,7 @@ export default function Index({
     };
 
     const applyTemplate = (key) => {
-        const template = shiftTemplates[key];
+        const template = activeShiftTemplates[key];
         if (template) {
             setEditForm(prev => ({
                 ...prev,
@@ -1453,15 +1479,44 @@ export default function Index({
 
                                     {/* Templates */}
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">Quick Templates</label>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <label className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">Quick Templates</label>
+                                            <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTemplateSource('branch')}
+                                                    className={`px-2 py-0.5 text-[9px] font-semibold rounded transition-all ${
+                                                        templateSource === 'branch'
+                                                            ? 'bg-indigo-600 text-white shadow-xs'
+                                                            : 'text-gray-500 hover:text-gray-800'
+                                                    }`}
+                                                >
+                                                    Branch{branchHasCustomShifts ? ' ★' : ''}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTemplateSource('global')}
+                                                    className={`px-2 py-0.5 text-[9px] font-semibold rounded transition-all ${
+                                                        templateSource === 'global'
+                                                            ? 'bg-slate-800 text-white shadow-xs'
+                                                            : 'text-gray-500 hover:text-gray-800'
+                                                    }`}
+                                                >
+                                                    Global
+                                                </button>
+                                            </div>
+                                        </div>
                                         <div className="flex flex-wrap gap-2">
-                                            {Object.keys(shiftTemplates).filter(k => k !== 'custom').map(key => (
+                                            {Object.entries(activeShiftTemplates).filter(([k]) => k !== 'custom').map(([key, tpl]) => (
                                                 <button
                                                     key={key}
+                                                    type="button"
+                                                    title={tpl?.time}
                                                     onClick={() => applyTemplate(key)}
-                                                    className="px-3 py-1.5 bg-gray-50 hover:bg-indigo-50 text-[10px] font-normal text-gray-600 hover:text-indigo-600 rounded-lg border border-gray-100 hover:border-indigo-100 transition-all uppercase"
+                                                    className="px-3 py-1.5 bg-gray-50 hover:bg-indigo-50 text-[10px] font-normal text-gray-600 hover:text-indigo-600 rounded-lg border border-gray-100 hover:border-indigo-100 transition-all uppercase flex items-center gap-1"
                                                 >
-                                                    {key.replace('_', ' ')}
+                                                    <span>{key.replace('_', ' ')}</span>
+                                                    {tpl?.time && <span className="text-[9px] text-gray-400 lowercase">({tpl.time})</span>}
                                                 </button>
                                             ))}
                                         </div>
@@ -1470,13 +1525,23 @@ export default function Index({
                                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                         <div className="space-y-1">
                                             <label className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">Shift Timing</label>
-                                            <input
-                                                type="text"
-                                                value={editForm.shift_time}
-                                                onChange={e => setEditForm({ ...editForm, shift_time: e.target.value })}
-                                                placeholder="e.g. 9AM - 5PM"
-                                                className="w-full bg-gray-50 border-gray-100 rounded-lg text-xs font-normal py-3 focus:ring-indigo-500"
-                                            />
+                                            <div className="relative flex items-center">
+                                                <input
+                                                    type="text"
+                                                    value={editForm.shift_time}
+                                                    onChange={e => setEditForm({ ...editForm, shift_time: e.target.value })}
+                                                    placeholder="e.g. 9:00 AM - 5:00 PM"
+                                                    className="w-full bg-gray-50 border-gray-100 rounded-lg text-xs font-normal py-3 pr-10 focus:ring-indigo-500"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    title="Select time with clock"
+                                                    onClick={() => setShowClockPickerModal(true)}
+                                                    className="absolute right-2 p-1.5 rounded-md text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                                                >
+                                                    <FiClock className="w-4 h-4" />
+                                                </button>
+                                            </div>
                                         </div>
                                         <div className="space-y-1">
                                             <label className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">Category</label>
@@ -1842,6 +1907,23 @@ export default function Index({
                         </div>
                     </div>
                 </Modal>
+
+                <ShiftTimeClockPickerModal
+                    show={showClockPickerModal}
+                    onClose={() => setShowClockPickerModal(false)}
+                    initialValue={editForm.shift_time}
+                    initialType={editForm.shift_type}
+                    title={`Select Shift Time${editingRoster?.employee?.name ? ` • ${editingRoster.employee.name}` : ''}`}
+                    templates={activeShiftTemplates}
+                    templateSourceLabel={templateSource === 'global' ? 'Global Timings' : (branchHasCustomShifts ? 'Branch Custom Timings' : 'Global Timings')}
+                    onApply={({ shift_time, shift_type }) => {
+                        setEditForm(prev => ({
+                            ...prev,
+                            shift_time,
+                            shift_type: shift_type || prev.shift_type,
+                        }));
+                    }}
+                />
             </>
         </AuthenticatedLayout>
     );

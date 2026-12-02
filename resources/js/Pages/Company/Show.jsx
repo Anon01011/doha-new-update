@@ -11,6 +11,7 @@ import {
     GlobeAltIcon,
     EnvelopeIcon,
     CalendarDaysIcon,
+    ClockIcon,
     Squares2X2Icon,
     UserGroupIcon,
     IdentificationIcon,
@@ -18,7 +19,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 export default function Show() {
-    const { company, departments = [] } = usePage().props;
+    const { company, departments = [], shiftTemplates = {}, hasCustomShifts = false } = usePage().props;
 
     return (
         <AuthenticatedLayout>
@@ -203,6 +204,40 @@ export default function Show() {
                                     </Link>
                                 </div>
                             )}
+                        </div>
+
+                        {/* Shift Timings Schedule */}
+                        <div className="bg-white rounded-lg border border-slate-200 shadow-sm p-6 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                                <div className="flex items-center gap-2.5">
+                                    <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                                        <ClockIcon className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-slate-900">Branch Shift Timings</h3>
+                                        <p className="text-[11px] text-slate-400">
+                                            {hasCustomShifts ? 'Customized for this branch' : 'Inherited from Global Attendance Settings'}
+                                        </p>
+                                    </div>
+                                </div>
+                                <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border ${
+                                    hasCustomShifts
+                                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                                }`}>
+                                    {hasCustomShifts ? 'Custom Branch' : 'Global Default'}
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {Object.entries(shiftTemplates)
+                                    .filter(([key]) => key !== 'custom')
+                                    .map(([key, tpl]) => (
+                                        <div key={key} className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+                                            <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{tpl.name}</p>
+                                            <p className="text-xs font-semibold text-slate-900 mt-1">{tpl.time || '—'}</p>
+                                        </div>
+                                    ))}
+                            </div>
                         </div>
                     </div>
                 </div>

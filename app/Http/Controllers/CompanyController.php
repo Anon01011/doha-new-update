@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Company;
+use App\Services\ShiftTimingService;
 use Illuminate\Http\Request;
 
 class CompanyController extends Controller
@@ -39,7 +40,9 @@ class CompanyController extends Controller
         if (!$user->isAdmin() && !$user->hasPermission('manage-companies') && !$user->hasPermission('manage-branches')) {
             abort(403, 'Only administrators can create new branches.');
         }
-        return inertia('Company/Create');
+        return inertia('Company/Create', [
+            'shiftConfig' => ShiftTimingService::getBranchShiftConfig(null),
+        ]);
     }
 
     public function store(Request $request)
@@ -48,7 +51,7 @@ class CompanyController extends Controller
         if (!$user->isAdmin() && !$user->hasPermission('manage-companies') && !$user->hasPermission('manage-branches')) {
             abort(403, 'Unauthorized.');
         }
-        $validated = $request->validate([
+        $validated = $request->validate(array_merge([
             'name' => 'required|string|max:255',
             'address' => 'nullable|string|max:500',
             'phone' => 'nullable|string|max:50',
@@ -56,8 +59,21 @@ class CompanyController extends Controller
             'website' => 'nullable|url|max:255',
             'weekly_off_days' => 'nullable|array',
             'weekly_off_days.*' => 'string|in:Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday',
-        ]);
-        $company = Company::create($validated);
+            'use_custom_shifts' => 'nullable|boolean',
+        ], ShiftTimingService::validationRules()));
+
+        $shiftKeys = ShiftTimingService::settingKeys();
+        $companyData = array_diff_key($validated, array_flip(array_merge(['use_custom_shifts'], $shiftKeys)));
+        $company = Company::create($companyData);
+
+        if ($request->boolean('use_custom_shifts')) {
+            ShiftTimingService::saveShiftTimings(
+                $company->id,
+                true,
+                array_intersect_key($validated, array_flip($shiftKeys))
+            );
+        }
+
         return redirect()->route('companies.show', $company)->with('success', 'Company created successfully.');
     }
 
@@ -82,6 +98,8 @@ class CompanyController extends Controller
         return inertia('Company/Show', [
             'company' => $company,
             'departments' => $departments,
+            'shiftTemplates' => ShiftTimingService::getTemplates($company->id),
+            'hasCustomShifts' => ShiftTimingService::branchHasCustomShifts($company->id),
         ]);
     }
 
@@ -97,6 +115,7 @@ class CompanyController extends Controller
         }
         return inertia('Company/Edit', [
             'company' => $company,
+            'shiftConfig' => ShiftTimingService::getBranchShiftConfig($company->id),
         ]);
     }
 
@@ -111,7 +130,7 @@ class CompanyController extends Controller
             abort(403, 'Unauthorized access.');
         }
 
-        $validated = $request->validate([
+        $validated = $request->validate(array_merge([
             'name' => 'required|string|max:255',
             'address' => 'nullable|string|max:500',
             'phone' => 'nullable|string|max:50',
@@ -119,8 +138,21 @@ class CompanyController extends Controller
             'website' => 'nullable|url|max:255',
             'weekly_off_days' => 'nullable|array',
             'weekly_off_days.*' => 'string|in:Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday',
-        ]);
-        $company->update($validated);
+            'use_custom_shifts' => 'nullable|boolean',
+        ], ShiftTimingService::validationRules()));
+
+        $shiftKeys = ShiftTimingService::settingKeys();
+        $companyData = array_diff_key($validated, array_flip(array_merge(['use_custom_shifts'], $shiftKeys)));
+        $company->update($companyData);
+
+        if ($request->has('use_custom_shifts')) {
+            ShiftTimingService::saveShiftTimings(
+                $company->id,
+                $request->boolean('use_custom_shifts'),
+                array_intersect_key($validated, array_flip($shiftKeys))
+            );
+        }
+
         return redirect()->route('companies.index')->with('success', 'Branch updated successfully.');
     }
 

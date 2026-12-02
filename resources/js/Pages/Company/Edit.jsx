@@ -1,6 +1,7 @@
 import React from 'react';
 import { useForm, Link, usePage, Head } from '@inertiajs/react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
+import BranchShiftTimingsCard from '@/Components/BranchShiftTimingsCard';
 import { 
     BuildingOfficeIcon, 
     ArrowLeftIcon, 
@@ -13,7 +14,9 @@ import {
 } from '@heroicons/react/24/outline';
 
 export default function Edit() {
-    const { company, errors } = usePage().props;
+    const { company, errors, shiftConfig = {} } = usePage().props;
+    const timings = shiftConfig.timings || {};
+    const globalTimings = shiftConfig.global_timings || {};
     const { data, setData, put, processing } = useForm({
         name: company.name || '',
         address: company.address || '',
@@ -21,6 +24,17 @@ export default function Edit() {
         email: company.email || '',
         website: company.website || '',
         weekly_off_days: company.weekly_off_days || [],
+        use_custom_shifts: Boolean(shiftConfig.use_custom_shifts),
+        shift_morning_start: timings.shift_morning_start || '06:00',
+        shift_morning_end: timings.shift_morning_end || '14:00',
+        shift_evening_start: timings.shift_evening_start || '14:00',
+        shift_evening_end: timings.shift_evening_end || '22:00',
+        shift_night_start: timings.shift_night_start || '22:00',
+        shift_night_end: timings.shift_night_end || '06:00',
+        shift_full_day_start: timings.shift_full_day_start || '08:00',
+        shift_full_day_end: timings.shift_full_day_end || '17:00',
+        shift_half_day_start: timings.shift_half_day_start || '08:00',
+        shift_half_day_end: timings.shift_half_day_end || '12:00',
     });
 
     const DAYS_OF_WEEK = [
@@ -218,6 +232,16 @@ export default function Edit() {
                                                 </p>
                                             )}
                                         </div>
+                                    </div>
+
+                                    {/* Branch Shift Timings */}
+                                    <div className="pt-4">
+                                        <BranchShiftTimingsCard
+                                            data={data}
+                                            setData={setData}
+                                            errors={errors}
+                                            globalTimings={globalTimings}
+                                        />
                                     </div>
                                 </div>
                             </div>

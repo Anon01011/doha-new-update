@@ -1,8 +1,18 @@
 import SettingsLayout from './SettingsLayout';
-import { useForm } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
+import { useEffect } from 'react';
 
-export default function AttendanceSettings({ settings }) {
+export default function AttendanceSettings({
+    settings,
+    companies = [],
+    selectedCompanyId = null,
+    canManageGlobal = false,
+    hasCustomShifts = false,
+    globalShiftDefaults = {},
+}) {
     const { data, setData, post, processing, errors } = useForm({
+        company_id: selectedCompanyId ?? '',
+        use_custom_shifts: selectedCompanyId ? Boolean(hasCustomShifts) : true,
         clock_in_grace_period: settings.clock_in_grace_period || 15,
         late_arrival_threshold: settings.late_arrival_threshold || 30,
         early_departure_threshold: settings.early_departure_threshold || 30,
@@ -27,6 +37,55 @@ export default function AttendanceSettings({ settings }) {
         shift_half_day_end: settings.shift_half_day_end || '12:00',
     });
 
+    useEffect(() => {
+        setData({
+            company_id: selectedCompanyId ?? '',
+            use_custom_shifts: selectedCompanyId ? Boolean(hasCustomShifts) : true,
+            clock_in_grace_period: settings.clock_in_grace_period || 15,
+            late_arrival_threshold: settings.late_arrival_threshold || 30,
+            early_departure_threshold: settings.early_departure_threshold || 30,
+            auto_clock_out_time: settings.auto_clock_out_time || '23:59',
+            max_break_duration: settings.max_break_duration || 60,
+            overtime_calculation_method: settings.overtime_calculation_method || 'daily',
+            overtime_approval_required: settings.overtime_approval_required || false,
+            weekend_days: settings.weekend_days || ['Friday'],
+            company_opening_time: settings.company_opening_time || '09:30',
+            company_closing_time: settings.company_closing_time || '03:00',
+            standard_working_hours: settings.standard_working_hours || 9,
+            shift_morning_start: settings.shift_morning_start || '06:00',
+            shift_morning_end: settings.shift_morning_end || '14:00',
+            shift_evening_start: settings.shift_evening_start || '14:00',
+            shift_evening_end: settings.shift_evening_end || '22:00',
+            shift_night_start: settings.shift_night_start || '22:00',
+            shift_night_end: settings.shift_night_end || '06:00',
+            shift_full_day_start: settings.shift_full_day_start || '08:00',
+            shift_full_day_end: settings.shift_full_day_end || '17:00',
+            shift_half_day_start: settings.shift_half_day_start || '08:00',
+            shift_half_day_end: settings.shift_half_day_end || '12:00',
+        });
+    }, [selectedCompanyId, hasCustomShifts, settings]);
+
+    const handleScopeChange = (newCompanyId) => {
+        router.get(
+            route('settings.attendance'),
+            newCompanyId ? { company_id: newCompanyId } : {},
+            { preserveState: false }
+        );
+    };
+
+    const handleResetBranchShifts = () => {
+        if (!selectedCompanyId) return;
+        router.post(route('settings.attendance.update'), {
+            company_id: selectedCompanyId,
+            reset_branch_shifts: true,
+        }, {
+            preserveScroll: true,
+        });
+    };
+
+    const isBranchScope = Boolean(selectedCompanyId);
+    const isInheritingGlobalShifts = isBranchScope && !data.use_custom_shifts;
+
     const handleSubmit = (e) => {
         e.preventDefault();
         post(route('settings.attendance.update'));
@@ -39,6 +98,41 @@ export default function AttendanceSettings({ settings }) {
             description="Configure clock-in/out rules, overtime calculation, and break policies."
         >
             <form onSubmit={handleSubmit} className="space-y-5">
+                {(canManageGlobal || companies.length > 1) && (
+                    <div className="glass-card premium-shadow rounded-lg p-4 border border-white/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <p className="text-xs font-semibold text-gray-800">Configuration Scope</p>
+                            <p className="text-[11px] text-gray-500">
+                                {isBranchScope
+                                    ? 'Editing branch-specific attendance & shift timing overrides.'
+                                    : 'Editing Global Attendance Settings (default for all branches unless overridden).'}
+                            </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <select
+                                value={selectedCompanyId ?? ''}
+                                onChange={(e) => handleScopeChange(e.target.value)}
+                                className="rounded-lg border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 focus:ring-2 focus:ring-indigo-500/20"
+                            >
+                                {canManageGlobal && <option value="">Global Defaults (All Branches)</option>}
+                                {companies.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        Branch: {c.name}
+                                    </option>
+                                ))}
+                            </select>
+                            {isBranchScope && hasCustomShifts && (
+                                <button
+                                    type="button"
+                                    onClick={handleResetBranchShifts}
+                                    className="px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 text-xs font-medium hover:bg-amber-100 transition-colors"
+                                >
+                                    Reset Shifts to Global
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                )}
                 <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
                     {/* Main Settings */}
                     <div className="xl:col-span-2 space-y-5">
@@ -175,19 +269,48 @@ export default function AttendanceSettings({ settings }) {
 
                         {/* Default Shift Timings Card */}
                         <div className="glass-card premium-shadow rounded-lg p-5 border border-white/40">
-                            <div className="flex items-center gap-3 mb-5">
-                                <div className="p-2 bg-indigo-600 text-white rounded-lg shadow-lg shadow-indigo-200">
-                                    <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
+                            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2 bg-indigo-600 text-white rounded-lg shadow-lg shadow-indigo-200">
+                                        <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                        </svg>
+                                    </div>
+                                    <div>
+                                        <h3 className="text-lg font-normal text-gray-900 tracking-normal">
+                                            {isBranchScope ? 'Branch Shift Timings (Shift Roster)' : 'Default Shift Timings (Shift Roster)'}
+                                        </h3>
+                                        <p className="text-xs text-gray-500 font-normal">
+                                            {isInheritingGlobalShifts
+                                                ? 'Currently inheriting Global Attendance Settings. Enable override to customize this branch.'
+                                                : 'Configure start and end times for shift roster templates.'}
+                                        </p>
+                                    </div>
                                 </div>
-                                <div>
-                                    <h3 className="text-lg font-normal text-gray-900 tracking-normal">Default Shift Timings (Shift Roster)</h3>
-                                    <p className="text-xs text-gray-500 font-normal">Configure standard start and end times for shift roster templates.</p>
-                                </div>
+
+                                {isBranchScope && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const nextCustom = !data.use_custom_shifts;
+                                            setData((prev) => ({
+                                                ...prev,
+                                                use_custom_shifts: nextCustom,
+                                                ...(nextCustom ? {} : globalShiftDefaults),
+                                            }));
+                                        }}
+                                        className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                                            data.use_custom_shifts
+                                                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                                                : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+                                        }`}
+                                    >
+                                        {data.use_custom_shifts ? 'Custom Branch Override Active' : 'Using Global Default'}
+                                    </button>
+                                )}
                             </div>
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${isInheritingGlobalShifts ? 'opacity-60 pointer-events-none' : ''}`}>
                                 {/* Morning Shift */}
                                 <div className="p-3.5 bg-gray-50/70 rounded-xl border border-gray-100/80 space-y-2">
                                     <div className="flex items-center justify-between">

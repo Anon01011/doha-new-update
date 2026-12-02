@@ -9,8 +9,10 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use App\Models\Company;
 use App\Models\Setting;
 use App\Services\CurrencyService;
+use App\Services\ShiftTimingService;
 
 class SettingsController extends Controller
 {
@@ -514,34 +516,45 @@ class SettingsController extends Controller
 
     // ==================== Attendance Settings ====================
 
-    public function attendanceSettings()
+    public function attendanceSettings(Request $request)
     {
         $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $assignedCompanyIds = $user->isAdmin() ? collect() : $user->getAssignedCompanyIds();
+
+        $companies = $user->isAdmin()
+            ? Company::withoutGlobalScope('company')->orderBy('name')->get(['id', 'name'])
+            : ($assignedCompanyIds->isNotEmpty()
+                ? Company::withoutGlobalScope('company')->whereIn('id', $assignedCompanyIds)->orderBy('name')->get(['id', 'name'])
+                : collect());
+
+        if ($user->isAdmin()) {
+            $companyId = $request->filled('company_id') ? (int) $request->query('company_id') : null;
+        } else {
+            $fallbackId = $user->employee?->company_id ?: $user->company_id ?: $assignedCompanyIds->first();
+            $requestedId = $request->filled('company_id') ? (int) $request->query('company_id') : null;
+            if ($requestedId && ($assignedCompanyIds->contains($requestedId) || $requestedId === (int) $fallbackId)) {
+                $companyId = $requestedId;
+            } else {
+                $companyId = $fallbackId ? (int) $fallbackId : null;
+            }
+        }
 
         $settings = $this->getModuleSettings('attendance', $companyId);
+        $globalShiftDefaults = ShiftTimingService::getGlobalShiftSettings();
 
-        // Ensure default shift timings exist if not set yet
-        $shiftDefaults = [
-            'shift_morning_start'  => '06:00',
-            'shift_morning_end'    => '14:00',
-            'shift_evening_start'  => '14:00',
-            'shift_evening_end'    => '22:00',
-            'shift_night_start'    => '22:00',
-            'shift_night_end'      => '06:00',
-            'shift_full_day_start' => '08:00',
-            'shift_full_day_end'   => '17:00',
-            'shift_half_day_start' => '08:00',
-            'shift_half_day_end'   => '12:00',
-        ];
-        foreach ($shiftDefaults as $k => $v) {
+        foreach ($globalShiftDefaults as $k => $v) {
             if (!isset($settings[$k]) || $settings[$k] === '' || $settings[$k] === null) {
                 $settings[$k] = $v;
             }
         }
 
         return Inertia::render('Settings/AttendanceSettings', [
-            'settings' => $settings,
+            'settings'            => $settings,
+            'companies'           => $companies,
+            'selectedCompanyId'   => $companyId,
+            'canManageGlobal'     => $user->isAdmin(),
+            'hasCustomShifts'     => ShiftTimingService::branchHasCustomShifts($companyId),
+            'globalShiftDefaults' => $globalShiftDefaults,
         ]);
     }
 
@@ -553,8 +566,11 @@ class SettingsController extends Controller
             abort(403, 'Unauthorized. Only Admin or HR can modify attendance settings.');
         }
 
-        $validated = $request->validate([
-            'clock_in_grace_period'        => 'nullable|integer|min:0',
+        $validated = $request->validate(array_merge([
+            'company_id'                    => 'nullable|exists:companies,id',
+            'use_custom_shifts'             => 'nullable|boolean',
+            'reset_branch_shifts'           => 'nullable|boolean',
+            'clock_in_grace_period'         => 'nullable|integer|min:0',
             'late_arrival_threshold'        => 'nullable|integer|min:0',
             'early_departure_threshold'     => 'nullable|integer|min:0',
             'auto_clock_out_time'           => 'nullable|date_format:H:i',
@@ -565,22 +581,49 @@ class SettingsController extends Controller
             'company_opening_time'          => 'nullable|string',
             'company_closing_time'          => 'nullable|string',
             'standard_working_hours'        => 'nullable|numeric|min:1|max:24',
-            'shift_morning_start'           => 'nullable|date_format:H:i',
-            'shift_morning_end'             => 'nullable|date_format:H:i',
-            'shift_evening_start'           => 'nullable|date_format:H:i',
-            'shift_evening_end'             => 'nullable|date_format:H:i',
-            'shift_night_start'             => 'nullable|date_format:H:i',
-            'shift_night_end'               => 'nullable|date_format:H:i',
-            'shift_full_day_start'          => 'nullable|date_format:H:i',
-            'shift_full_day_end'            => 'nullable|date_format:H:i',
-            'shift_half_day_start'          => 'nullable|date_format:H:i',
-            'shift_half_day_end'            => 'nullable|date_format:H:i',
-        ]);
+        ], ShiftTimingService::validationRules()));
 
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        if ($user->isAdmin()) {
+            $companyId = $request->filled('company_id') ? (int) $validated['company_id'] : null;
+        } else {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            $fallbackId = $user->employee?->company_id ?: $user->company_id ?: $assignedCompanyIds->first();
+
+            if ($request->filled('company_id')) {
+                $requestedId = (int) $validated['company_id'];
+                if (!$assignedCompanyIds->contains($requestedId) && $requestedId !== (int) $fallbackId) {
+                    abort(403, 'Unauthorized access to another branch.');
+                }
+                $companyId = $requestedId;
+            } else {
+                if (!$fallbackId) {
+                    abort(403, 'Unauthorized: Non-admin users cannot modify global attendance settings.');
+                }
+                $companyId = (int) $fallbackId;
+            }
+        }
+
+        if ($companyId !== null && $request->boolean('reset_branch_shifts')) {
+            ShiftTimingService::clearBranchShiftTimings($companyId);
+            return back()->with('success', 'Branch shift timings reset to Global Attendance Settings.');
+        }
+
+        $shiftKeys = ShiftTimingService::settingKeys();
+        $shiftPayload = array_intersect_key($validated, array_flip($shiftKeys));
 
         foreach ($validated as $key => $value) {
+            if (in_array($key, ['company_id', 'use_custom_shifts', 'reset_branch_shifts'], true) || in_array($key, $shiftKeys, true)) {
+                continue;
+            }
             Setting::set($key, $value, 'attendance', $this->getSettingType($value), $companyId);
+        }
+
+        $useCustom = $companyId === null
+            ? true
+            : ($request->has('use_custom_shifts') ? $request->boolean('use_custom_shifts') : !empty($shiftPayload));
+
+        if ($companyId === null || $request->has('use_custom_shifts') || !empty($shiftPayload)) {
+            ShiftTimingService::saveShiftTimings($companyId, $useCustom, $shiftPayload);
         }
 
         return back()->with('success', 'Attendance settings updated successfully!');

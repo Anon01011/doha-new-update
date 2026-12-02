@@ -1,6 +1,7 @@
 import React from 'react';
 import { useForm, Link, Head } from '@inertiajs/react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
+import BranchShiftTimingsCard from '@/Components/BranchShiftTimingsCard';
 import {
     BuildingOfficeIcon,
     ArrowLeftIcon,
@@ -66,7 +67,8 @@ function IconInput({ icon: Icon, accent = 'primary', error, children, ...inputPr
     );
 }
 
-export default function Create() {
+export default function Create({ shiftConfig = {} }) {
+    const globalTimings = shiftConfig.global_timings || shiftConfig.timings || {};
     const { data, setData, post, processing, errors } = useForm({
         name: '',
         address: '',
@@ -74,6 +76,17 @@ export default function Create() {
         email: '',
         website: '',
         weekly_off_days: [],
+        use_custom_shifts: false,
+        shift_morning_start: globalTimings.shift_morning_start || '06:00',
+        shift_morning_end: globalTimings.shift_morning_end || '14:00',
+        shift_evening_start: globalTimings.shift_evening_start || '14:00',
+        shift_evening_end: globalTimings.shift_evening_end || '22:00',
+        shift_night_start: globalTimings.shift_night_start || '22:00',
+        shift_night_end: globalTimings.shift_night_end || '06:00',
+        shift_full_day_start: globalTimings.shift_full_day_start || '08:00',
+        shift_full_day_end: globalTimings.shift_full_day_end || '17:00',
+        shift_half_day_start: globalTimings.shift_half_day_start || '08:00',
+        shift_half_day_end: globalTimings.shift_half_day_end || '12:00',
     });
 
     const handleWeeklyOffToggle = (day) => {
@@ -272,6 +285,14 @@ export default function Create() {
                                 )}
                             </div>
                         </div>
+
+                        {/* Card 4 – Branch Shift Timings */}
+                        <BranchShiftTimingsCard
+                            data={data}
+                            setData={setData}
+                            errors={errors}
+                            globalTimings={globalTimings}
+                        />
 
                         {/* ── Form Actions ── */}
                         <div className="flex items-center justify-end gap-3 pt-1">

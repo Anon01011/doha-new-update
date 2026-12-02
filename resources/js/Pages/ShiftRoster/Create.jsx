@@ -3,7 +3,9 @@ import { Head, useForm, router } from '@inertiajs/react';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
+import ShiftTimeClockPickerModal from '@/Components/ShiftTimeClockPickerModal';
 import { FaExclamationTriangle } from 'react-icons/fa';
+import { FiClock } from 'react-icons/fi';
 
 const formatDate = (date) => {
     const d = new Date(date);
@@ -83,6 +85,8 @@ export default function Create({
     departments: initialDepartments = [],
     employees: initialEmployees = [],
     shiftTemplates: initialShiftTemplates = {},
+    globalShiftTemplates: initialGlobalShiftTemplates = {},
+    branchHasCustomShifts: initialBranchHasCustomShifts = false,
     selectedCompany: initialSelectedCompany = '',
     selectedDepartment: initialSelectedDepartment = '',
     shiftTypes = [],
@@ -94,17 +98,42 @@ export default function Create({
     const [departments, setDepartments] = useState(initialDepartments || []);
     const [employees, setEmployees] = useState(initialEmployees || []);
     const [shiftTemplates, setShiftTemplates] = useState(initialShiftTemplates || {});
+    const [globalShiftTemplates, setGlobalShiftTemplates] = useState(initialGlobalShiftTemplates || {});
+    const [branchHasCustomShifts, setBranchHasCustomShifts] = useState(Boolean(initialBranchHasCustomShifts));
+    const [templateSource, setTemplateSource] = useState(initialBranchHasCustomShifts ? 'branch' : 'global');
     const [approvedLeaves, setApprovedLeaves] = useState(initialApprovedLeaves || []);
     const [isLoading, setIsLoading] = useState(false);
     const [selectedEmployees, setSelectedEmployees] = useState([]);
     const [viewMode, setViewMode] = useState('week');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
+    const [clockPicker, setClockPicker] = useState({
+        show: false,
+        mode: 'cell', // 'cell' | 'bulk'
+        empId: null,
+        date: null,
+        initialValue: '',
+        initialType: '',
+        title: 'Select Shift Time',
+    });
 
     useEffect(() => { setDepartments(initialDepartments || []); }, [initialDepartments]);
     useEffect(() => { setEmployees(initialEmployees || []); }, [initialEmployees]);
     useEffect(() => { setShiftTemplates(initialShiftTemplates || {}); }, [initialShiftTemplates]);
+    useEffect(() => { setGlobalShiftTemplates(initialGlobalShiftTemplates || {}); }, [initialGlobalShiftTemplates]);
+    useEffect(() => {
+        const hasCustom = Boolean(initialBranchHasCustomShifts);
+        setBranchHasCustomShifts(hasCustom);
+        setTemplateSource(hasCustom ? 'branch' : 'global');
+    }, [initialBranchHasCustomShifts]);
     useEffect(() => { setApprovedLeaves(initialApprovedLeaves || []); }, [initialApprovedLeaves]);
+
+    const activeShiftTemplates = useMemo(() => {
+        if (templateSource === 'global' && Object.keys(globalShiftTemplates || {}).length > 0) {
+            return globalShiftTemplates;
+        }
+        return shiftTemplates || {};
+    }, [templateSource, globalShiftTemplates, shiftTemplates]);
     const [confirmingAction, setConfirmingAction] = useState({
         show: false,
         title: '',
@@ -244,7 +273,20 @@ export default function Create({
     }, []);
 
     const applyTemplateToAll = (templateName) => {
-        const template = shiftTemplates[templateName];
+        if (templateName === 'custom') {
+            setClockPicker({
+                show: true,
+                mode: 'bulk',
+                empId: null,
+                date: null,
+                initialValue: '',
+                initialType: '',
+                title: `Custom Bulk Shift Time (${selectedEmployees.length} staff)`,
+            });
+            return;
+        }
+
+        const template = activeShiftTemplates[templateName];
         if (!template) return;
 
         setRosterEntries(prev => {
@@ -252,6 +294,8 @@ export default function Create({
             selectedEmployees.forEach(empId => {
                 const newEmpEntries = { ...next[empId] };
                 days.forEach(day => {
+                    const activeLeave = approvedLeavesLookup[empId]?.[day.date];
+                    if (activeLeave) return;
                     newEmpEntries[day.date] = {
                         ...newEmpEntries[day.date],
                         shift_time: template.time,
@@ -267,8 +311,49 @@ export default function Create({
         });
     };
 
+    const applyClockPickerResult = ({ shift_time, shift_type }) => {
+        if (clockPicker.mode === 'bulk') {
+            setRosterEntries(prev => {
+                const next = { ...prev };
+                selectedEmployees.forEach(empId => {
+                    const newEmpEntries = { ...next[empId] };
+                    days.forEach(day => {
+                        const activeLeave = approvedLeavesLookup[empId]?.[day.date];
+                        if (activeLeave) return;
+                        newEmpEntries[day.date] = {
+                            ...newEmpEntries[day.date],
+                            shift_time,
+                            shift_type: shift_type || newEmpEntries[day.date]?.shift_type || '',
+                            date: day.date,
+                            employee_id: empId
+                        };
+                    });
+                    next[empId] = newEmpEntries;
+                });
+                return next;
+            });
+            return;
+        }
+
+        if (clockPicker.empId && clockPicker.date) {
+            setRosterEntries(prev => ({
+                ...prev,
+                [clockPicker.empId]: {
+                    ...prev[clockPicker.empId],
+                    [clockPicker.date]: {
+                        ...prev[clockPicker.empId]?.[clockPicker.date],
+                        shift_time,
+                        shift_type: shift_type || prev[clockPicker.empId]?.[clockPicker.date]?.shift_type || '',
+                        date: clockPicker.date,
+                        employee_id: clockPicker.empId,
+                    }
+                }
+            }));
+        }
+    };
+
     const applyTemplatePerEmployee = (empId, templateName) => {
-        const template = shiftTemplates[templateName];
+        const template = activeShiftTemplates[templateName];
         if (!template) return;
 
         setRosterEntries(prev => {
@@ -418,6 +503,12 @@ export default function Create({
                 if (res.data.departments) setDepartments(res.data.departments);
                 if (res.data.approvedLeaves) setApprovedLeaves(res.data.approvedLeaves);
                 if (res.data.shiftTemplates) setShiftTemplates(res.data.shiftTemplates);
+                if (res.data.globalShiftTemplates) setGlobalShiftTemplates(res.data.globalShiftTemplates);
+                if (res.data.branchHasCustomShifts !== undefined) {
+                    const hasCustom = Boolean(res.data.branchHasCustomShifts);
+                    setBranchHasCustomShifts(hasCustom);
+                    setTemplateSource(hasCustom ? 'branch' : 'global');
+                }
 
                 if (typeof window !== 'undefined' && window.history) {
                     const url = new URL(window.location.href);
@@ -458,45 +549,110 @@ export default function Create({
             <div className="max-w-full mx-auto px-2 py-3 md:px-6 md:py-4 flex flex-col gap-4 bg-gray-50/50 min-h-screen">
 
                 {/* Compact Control Bar */}
-                <div className="sticky top-[-1px] z-50 flex flex-wrap items-center justify-between gap-3 bg-white/90 backdrop-blur-xl p-3 rounded-lg shadow-lg border border-white/40 mb-2">
-                    <div className="flex items-center gap-4">
-                        <div className="h-10 w-1 bg-indigo-600 rounded-full hidden md:block"></div>
-                        <div>
-                            <h2 className="text-lg font-normal text-gray-900 leading-tight">Create Shifts</h2>
-                            <p className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">{viewMode} perspective • {selectedEmployees.length} staff selected</p>
+                <div className="sticky top-[-1px] z-50 bg-white/95 backdrop-blur-xl p-3 rounded-lg shadow-lg border border-white/40 mb-2 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                            <div className="h-9 w-1 bg-indigo-600 rounded-full hidden md:block"></div>
+                            <div>
+                                <h2 className="text-lg font-normal text-gray-900 leading-tight">Create Shifts</h2>
+                                <p className="text-[10px] font-normal text-gray-400 uppercase tracking-normal">{viewMode} perspective • {selectedEmployees.length} staff selected</p>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 ml-auto">
+                            {selectedCompany && (
+                                <div className="inline-flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1">
+                                    <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide hidden sm:inline">
+                                        Timings:
+                                    </span>
+                                    <div className="inline-flex items-center bg-white rounded-md border border-gray-200 p-0.5 shadow-2xs">
+                                        <button
+                                            type="button"
+                                            onClick={() => setTemplateSource('branch')}
+                                            className={`px-2.5 py-1 text-[10px] font-semibold rounded transition-all ${
+                                                templateSource === 'branch'
+                                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                                    : 'text-gray-500 hover:text-gray-800'
+                                            }`}
+                                            title={branchHasCustomShifts ? 'Use selected branch custom shift timings' : 'Branch uses global defaults'}
+                                        >
+                                            Branch{branchHasCustomShifts ? ' ★' : ''}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setTemplateSource('global')}
+                                            className={`px-2.5 py-1 text-[10px] font-semibold rounded transition-all ${
+                                                templateSource === 'global'
+                                                    ? 'bg-slate-800 text-white shadow-xs'
+                                                    : 'text-gray-500 hover:text-gray-800'
+                                            }`}
+                                            title="Use Global Attendance Settings shift timings"
+                                        >
+                                            Global
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            <button
+                                onClick={handleSubmit}
+                                disabled={isSubmitting || selectedEmployees.length === 0}
+                                className={`px-5 py-2 rounded-lg font-medium text-xs uppercase tracking-wide transition-all shadow-md active:scale-95 whitespace-nowrap ${isSubmitting || selectedEmployees.length === 0
+                                    ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                                    : 'bg-indigo-600 text-white hover:bg-indigo-700 hover:shadow-indigo-200'
+                                    }`}
+                            >
+                                {isSubmitting ? 'Processing...' : 'Publish Roster'}
+                            </button>
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                        {selectedEmployees.length > 0 && (
-                            <div className="flex items-center bg-gray-100/80 p-1 rounded-lg gap-1 border border-gray-200 shadow-inner">
-                                <span className="text-[10px] font-normal text-gray-500 px-2">BULK:</span>
-                                {Object.keys(shiftTemplates).map(tName => (
-                                    <button
-                                        key={tName}
-                                        onClick={() => applyTemplateToAll(tName)}
-                                        className="px-3 py-1.5 text-[10px] font-normal bg-white text-gray-700 rounded-lg hover:bg-primary hover:text-white transition-all shadow-sm border border-gray-200 capitalize"
-                                    >
-                                        {tName}
-                                    </button>
-                                ))}
+                    {selectedEmployees.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-gray-100">
+                            <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mr-1">
+                                Bulk Apply:
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                                {Object.entries(activeShiftTemplates).map(([tName, tpl]) => {
+                                    const isCustom = tName === 'custom';
+                                    return (
+                                        <button
+                                            key={tName}
+                                            type="button"
+                                            title={tpl?.time || 'Pick custom start and end time'}
+                                            onClick={() => applyTemplateToAll(tName)}
+                                            className={`px-2.5 py-1.5 rounded-lg border transition-all shadow-2xs text-left group ${
+                                                isCustom
+                                                    ? 'bg-indigo-50/70 border-indigo-200 text-indigo-700 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 flex items-center gap-1.5'
+                                                    : 'bg-gray-50/80 border-gray-200 text-gray-700 hover:bg-primary hover:text-white hover:border-primary flex flex-col leading-tight'
+                                            }`}
+                                        >
+                                            {isCustom ? (
+                                                <>
+                                                    <FiClock className="w-3.5 h-3.5 shrink-0" />
+                                                    <span className="text-[11px] font-semibold">Custom Time</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span className="text-[11px] font-semibold capitalize">
+                                                        {tName.replace('_', ' ')}
+                                                    </span>
+                                                    {tpl?.time && (
+                                                        <span className="text-[9px] text-gray-400 group-hover:text-white/85 whitespace-nowrap mt-0.5">
+                                                            {tpl.time}
+                                                        </span>
+                                                    )}
+                                                </>
+                                            )}
+                                        </button>
+                                    );
+                                })}
                             </div>
-                        )}
-
-                        <button
-                            onClick={handleSubmit}
-                            disabled={isSubmitting || selectedEmployees.length === 0}
-                            className={`px-6 py-2.5 rounded-lg font-normal text-xs uppercase tracking-normal transition-all shadow-md active:scale-95 ${isSubmitting || selectedEmployees.length === 0
-                                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                                : 'bg-indigo-600 text-white hover:bg-indigo-700 hover:shadow-indigo-200'
-                                }`}
-                        >
-                            {isSubmitting ? 'Processing...' : 'Publish Roster'}
-                        </button>
-                    </div>
+                        </div>
+                    )}
                 </div>
 
-                <div className="flex flex-col lg:flex-row gap-4 h-[calc(100vh-140px)]">
+                <div className="flex flex-col lg:flex-row gap-4 lg:h-[calc(100vh-190px)] min-h-[500px]">
                     {/* Left Panel: Compact Filters & Selection */}
                     <div className="lg:w-[320px] flex flex-col gap-3 h-full overflow-hidden">
                         <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 flex flex-col gap-4">
@@ -652,9 +808,11 @@ export default function Create({
                                                             <div className="px-4 py-3">
                                                                 <p className="text-xs font-normal text-gray-900 leading-tight">{employee?.name}</p>
                                                                 <div className="flex gap-1 mt-1.5 opacity-0 group-hover:opacity-100 transition-all">
-                                                                    {Object.keys(shiftTemplates).slice(0, 2).map(tName => (
+                                                                    {Object.keys(activeShiftTemplates).filter(k => k !== 'custom').slice(0, 2).map(tName => (
                                                                         <button
                                                                             key={tName}
+                                                                            type="button"
+                                                                            title={activeShiftTemplates[tName]?.time}
                                                                             onClick={() => applyTemplatePerEmployee(empId, tName)}
                                                                             className="px-1.5 py-0.5 text-[7px] font-normal bg-white border border-gray-200 rounded text-gray-500 hover:bg-gray-900 hover:text-white hover:border-gray-900 transition-all uppercase"
                                                                         >
@@ -681,13 +839,33 @@ export default function Create({
                                                                         ) : isWeeklyOff ? (
                                                                             <span className="text-[8px] font-bold text-amber-600 bg-amber-100/50 px-1.5 py-0.5 rounded uppercase tracking-wider self-start leading-none">Weekly Off Day</span>
                                                                         ) : null}
-                                                                        <input
-                                                                            type="text"
-                                                                            placeholder={isLeave ? `On Leave (${activeLeave.leave_type})` : isWeeklyOff ? "Weekly Off" : "HH:MM - HH:MM"}
-                                                                            value={entry.shift_time || (isLeave ? 'On Leave' : '')}
-                                                                            onChange={e => handleEntryChange(empId, day.date, 'shift_time', e.target.value)}
-                                                                            className={`w-full text-[10px] font-normal p-1.5 border rounded-lg transition-all ${isLeave ? 'bg-rose-50/90 border-rose-200 placeholder-rose-500 text-rose-800 font-semibold focus:ring-rose-200 focus:border-rose-300' : isWeeklyOff ? 'bg-amber-50/60 border-transparent placeholder-amber-400 text-amber-700' : 'bg-gray-50/80 border-transparent focus:bg-white focus:border-indigo-100 focus:ring-1 focus:ring-indigo-100'}`}
-                                                                        />
+                                                                        <div className="relative flex items-center">
+                                                                            <input
+                                                                                type="text"
+                                                                                placeholder={isLeave ? `On Leave (${activeLeave.leave_type})` : isWeeklyOff ? "Weekly Off" : "HH:MM AM - HH:MM PM"}
+                                                                                value={entry.shift_time || (isLeave ? 'On Leave' : '')}
+                                                                                onChange={e => handleEntryChange(empId, day.date, 'shift_time', e.target.value)}
+                                                                                className={`w-full text-[10px] font-normal p-1.5 pr-7 border rounded-lg transition-all ${isLeave ? 'bg-rose-50/90 border-rose-200 placeholder-rose-500 text-rose-800 font-semibold focus:ring-rose-200 focus:border-rose-300' : isWeeklyOff ? 'bg-amber-50/60 border-transparent placeholder-amber-400 text-amber-700' : 'bg-gray-50/80 border-transparent focus:bg-white focus:border-indigo-100 focus:ring-1 focus:ring-indigo-100'}`}
+                                                                            />
+                                                                            {!isLeave && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    title="Pick shift time with clock"
+                                                                                    onClick={() => setClockPicker({
+                                                                                        show: true,
+                                                                                        mode: 'cell',
+                                                                                        empId,
+                                                                                        date: day.date,
+                                                                                        initialValue: entry.shift_time || '',
+                                                                                        initialType: entry.shift_type || '',
+                                                                                        title: `${employee?.name || 'Employee'} • ${day.label}`,
+                                                                                    })}
+                                                                                    className="absolute right-1.5 p-1 rounded text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                                                                                >
+                                                                                    <FiClock className="w-3 h-3" />
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
                                                                         <div className="flex gap-1">
                                                                             <select
                                                                                 value={entry.shift_type || (isLeave ? 'Leave' : '')}
@@ -854,6 +1032,17 @@ export default function Create({
                     </div>
                 </div>
             </Modal>
+
+            <ShiftTimeClockPickerModal
+                show={clockPicker.show}
+                onClose={() => setClockPicker(prev => ({ ...prev, show: false }))}
+                initialValue={clockPicker.initialValue}
+                initialType={clockPicker.initialType}
+                title={clockPicker.title}
+                templates={activeShiftTemplates}
+                templateSourceLabel={templateSource === 'global' ? 'Global Timings' : (branchHasCustomShifts ? 'Branch Custom Timings' : 'Global Timings')}
+                onApply={applyClockPickerResult}
+            />
         </AuthenticatedLayout>
     );
 }
