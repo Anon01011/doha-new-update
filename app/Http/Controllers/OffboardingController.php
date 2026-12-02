@@ -44,13 +44,22 @@ class OffboardingController extends Controller
             'exitInterview',
         ]);
 
-        $isEmployeeOnly = $user->isEmployee() && !$user->isAdmin() && !$user->isHR() && !$user->hasPermission('approve-offboarding');
+        $isEmployeeOnly = !$this->isManagementActor($user);
 
-        // Scope queries: employees see their own; HR/managers see their company; Admins see all
-        if ($isEmployeeOnly && $user->employee_id) {
-            $query->where('employee_id', $user->employee_id);
-        } elseif ($user->role !== 'admin' && $user->employee_id) {
-            $query->byCompany($user->employee->company_id);
+        // Scope queries: employees see their own; HR/managers see their branches; Admins see all
+        if ($isEmployeeOnly) {
+            if ($user->employee_id) {
+                $query->where('employee_id', $user->employee_id);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!$user->isAdmin()) {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            if ($assignedCompanyIds->isNotEmpty()) {
+                $query->whereHas('employee', fn($q) => $q->whereIn('company_id', $assignedCompanyIds));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif ($company) {
             $query->byCompany($company);
         }
@@ -83,11 +92,20 @@ class OffboardingController extends Controller
         $requests = $query->latest()->paginate(20)->withQueryString();
 
         // KPI summary
-        $base = OffboardingRequest::when($isEmployeeOnly && $user->employee_id, fn($q) =>
-            $q->where('employee_id', $user->employee_id)
-        )->when(!$isEmployeeOnly && $user->role !== 'admin' && $user->employee_id, fn($q) =>
-            $q->byCompany($user->employee->company_id)
-        );
+        $base = OffboardingRequest::when($isEmployeeOnly, function ($q) use ($user) {
+            if ($user->employee_id) {
+                $q->where('employee_id', $user->employee_id);
+            } else {
+                $q->whereRaw('1 = 0');
+            }
+        })->when(!$isEmployeeOnly && !$user->isAdmin(), function ($q) use ($user) {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            if ($assignedCompanyIds->isNotEmpty()) {
+                $q->whereHas('employee', fn($sub) => $sub->whereIn('company_id', $assignedCompanyIds));
+            } else {
+                $q->whereRaw('1 = 0');
+            }
+        });
 
         $summary = [
             'total'             => (clone $base)->count(),
@@ -97,9 +115,9 @@ class OffboardingController extends Controller
             'upcoming_30'       => (clone $base)->upcoming(30)->count(),
         ];
 
-        $companies = $user->role === 'admin'
+        $companies = $user->isAdmin()
             ? Company::orderBy('name')->get(['id', 'name'])
-            : collect();
+            : Company::whereIn('id', $user->getAssignedCompanyIds())->orderBy('name')->get(['id', 'name']);
 
         $departments = Department::orderBy('name')->get(['id', 'name', 'company_id']);
 
@@ -129,7 +147,7 @@ class OffboardingController extends Controller
         $user = Auth::user();
         $employeeId = $request->query('employee_id');
         $userRole = $user->role ?? 'employee';
-        $isManagementRole = in_array($userRole, ['admin', 'hr', 'manager']);
+        $isManagementRole = $this->isManagementActor($user);
 
         $currentEmployee = null;
         if ($user->employee_id) {
@@ -151,16 +169,23 @@ class OffboardingController extends Controller
                 ->with('company', 'department')
                 ->orderBy('name');
 
-            if ($userRole !== 'admin' && $user->employee_id) {
-                $employeesQuery->where('company_id', $user->employee->company_id);
+            if (!$user->isAdmin()) {
+                $assignedIds = $user->getAssignedCompanyIds();
+                if ($assignedIds->isNotEmpty()) {
+                    $employeesQuery->whereIn('company_id', $assignedIds);
+                } else {
+                    $employeesQuery->whereRaw('1 = 0');
+                }
             }
 
             $employees = $employeesQuery->get(['id', 'name', 'employee_code', 'company_id', 'department_id', 'designation', 'joined_date', 'employee_image']);
-            $preselected = $employeeId 
-                ? Employee::with('company', 'department')->find($employeeId) 
+            $preselected = $employeeId
+                ? Employee::with('company', 'department')->find($employeeId)
                 : ($isManagementRole ? null : $currentEmployee);
 
-            $companies = Company::orderBy('name')->get(['id', 'name']);
+            $companies = $user->isAdmin()
+                ? Company::orderBy('name')->get(['id', 'name'])
+                : Company::whereIn('id', $user->getAssignedCompanyIds())->orderBy('name')->get(['id', 'name']);
             $departments = Department::orderBy('name')->get(['id', 'name', 'company_id']);
         }
 
@@ -179,8 +204,7 @@ class OffboardingController extends Controller
     public function store(Request $request)
     {
         $user = Auth::user();
-        $userRole = $user->role ?? 'employee';
-        $isManagementRole = in_array($userRole, ['admin', 'hr', 'manager']);
+        $isManagementRole = $this->isManagementActor($user);
 
         $validated = $request->validate([
             'employee_id'             => [$isManagementRole ? 'required' : 'nullable', 'exists:employees,id'],
@@ -203,6 +227,14 @@ class OffboardingController extends Controller
             $validated['notice_pay_amount'] = null;
         }
 
+        $employee = Employee::find($validated['employee_id']);
+        if (!$employee) {
+            return back()->withErrors(['employee_id' => 'Selected employee was not found.']);
+        }
+        if ($isManagementRole && !$user->isAdmin() && !$user->canAccessCompany($employee->company_id) && !$user->isReportingManagerFor($employee)) {
+            abort(403, 'Unauthorized branch access for this employee.');
+        }
+
         // Check no active offboarding for this employee
         $existing = OffboardingRequest::where('employee_id', $validated['employee_id'])
             ->whereNotIn('status', ['completed', 'cancelled'])
@@ -217,17 +249,14 @@ class OffboardingController extends Controller
             $docPath = $request->file('supporting_document')->store('offboarding/documents', 'public');
         }
 
-        $employee = Employee::find($validated['employee_id']);
-        $noticeDays = $employee && $employee->joined_date
-            ? max(0, (int) Carbon::parse($validated['proposed_last_working_day'])->diffInDays(now(), false) * -1)
-            : 0;
+        $noticeDays = max(0, (int) Carbon::today()->diffInDays(Carbon::parse($validated['proposed_last_working_day']), false));
 
         $offboarding = OffboardingRequest::create([
             'employee_id'             => $validated['employee_id'],
             'initiated_by'            => Auth::id(),
             'separation_reason'       => $validated['separation_reason'],
             'proposed_last_working_day' => $validated['proposed_last_working_day'],
-            'notice_period_days'      => max(0, (int) Carbon::parse($validated['proposed_last_working_day'])->diffInDays(now())),
+            'notice_period_days'      => $noticeDays,
             'notice_pay_applicable'   => $validated['notice_pay_applicable'] ?? false,
             'notice_pay_amount'       => $validated['notice_pay_amount'] ?? null,
             'remarks'                 => $validated['remarks'] ?? null,
@@ -262,14 +291,9 @@ class OffboardingController extends Controller
 
         $user = Auth::user();
         $userRole = $user->role ?? 'employee';
-        $isManagementRole = in_array($userRole, ['admin', 'hr', 'manager']);
+        $isManagementRole = $this->isManagementActor($user);
 
-        // If employee role, ensure they can only view their own offboarding request
-        $currentEmployeeId = $user->employee_id ?: Employee::where('email', $user->email)->value('id');
-
-        if (!$isManagementRole && $currentEmployeeId && $offboarding->employee_id != $currentEmployeeId) {
-            abort(403, 'Unauthorized access to this offboarding request.');
-        }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
         $offboarding->load([
             'employee.company',
@@ -283,22 +307,61 @@ class OffboardingController extends Controller
             'exitInterview.conductor',
         ]);
 
-        // Group tasks by role
-        $tasksByRole = $offboarding->tasks->groupBy('assigned_role');
+        // Hide confidential HR remarks from departing employee self-service view
+        if (!$isManagementRole && $offboarding->exitInterview) {
+            $offboarding->exitInterview->additional_comments = null;
+        }
+
+        // Group departmental clearance tasks by role (hide redundant post-clearance placeholder tasks if legacy)
+        $clearanceTasks = $offboarding->tasks->filter(
+            fn ($t) => !in_array($t->task_type, ['exit_interview', 'salary_settlement'], true)
+        );
+        $tasksByRole = $clearanceTasks->groupBy('assigned_role');
+
+        $empCompanyId = $offboarding->employee?->company_id;
+        $policies = $this->getOffboardingPolicies($empCompanyId);
+        $clearanceSummary = $this->computeClearanceSummary($offboarding, $policies);
 
         // Leave balance summary for settlement preview
         $leaveBalances = LeaveBalance::where('employee_id', $offboarding->employee_id)
             ->with('leaveType')
             ->get();
 
+        $canApprove = $user->isAdmin()
+            || $user->isHR()
+            || $user->isManager()
+            || $user->hasPermission('approve-offboarding')
+            || ($offboarding->employee && $user->isReportingManagerFor($offboarding->employee));
+
+        $canUpdateTasks = !in_array($offboarding->status, ['completed', 'cancelled'], true)
+            && ($user->isAdmin() || $user->isHR() || $user->isManager() || $userRole === 'payroll' || $user->hasPermission('manage-offboarding-tasks')
+                || ($offboarding->employee && $user->isReportingManagerFor($offboarding->employee)));
+
+        $canSettle = $user->isAdmin()
+            || $user->isHR()
+            || in_array($userRole, ['payroll', 'finance'], true)
+            || $user->hasPermission('manage-offboarding-settlement');
+
+        $canUnlock = $user->isAdmin()
+            || $user->isHR()
+            || $user->hasPermission('unlock-employee-profile');
+
+        $canConductExitInterview = !in_array($offboarding->status, ['completed', 'cancelled'], true)
+            && ($isManagementRole || ($user->employee_id && (int) $user->employee_id === (int) $offboarding->employee_id));
+
         return Inertia::render('Offboarding/Show', [
-            'offboarding'      => $offboarding,
-            'tasksByRole'      => $tasksByRole,
-            'leaveBalances'    => $leaveBalances,
-            'userRole'         => $userRole,
-            'isManagementRole' => $isManagementRole,
-            'canApprove'       => $isManagementRole,
-            'canSettle'        => in_array($userRole, ['admin', 'hr', 'payroll']),
+            'offboarding'             => $offboarding,
+            'tasksByRole'             => $tasksByRole,
+            'clearanceSummary'        => $clearanceSummary,
+            'offboardingPolicies'     => $policies,
+            'leaveBalances'           => $leaveBalances,
+            'userRole'                => $userRole,
+            'isManagementRole'        => $isManagementRole,
+            'canApprove'              => $canApprove,
+            'canUpdateTasks'          => $canUpdateTasks,
+            'canSettle'               => $canSettle,
+            'canUnlock'               => $canUnlock,
+            'canConductExitInterview' => $canConductExitInterview,
         ]);
     }
 
@@ -375,7 +438,7 @@ class OffboardingController extends Controller
             unset($validated['supporting_document']);
         }
 
-        $validated['notice_period_days'] = max(0, (int) Carbon::parse($validated['proposed_last_working_day'])->diffInDays(now()));
+        $validated['notice_period_days'] = max(0, (int) Carbon::today()->diffInDays(Carbon::parse($validated['proposed_last_working_day']), false));
 
         $offboarding->update($validated);
 
@@ -393,22 +456,80 @@ class OffboardingController extends Controller
      * @param  \App\Models\User|null  $user
      * @param  \App\Models\OffboardingRequest|null  $offboarding
      */
+    private function isManagementActor($user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        $userRole = $user->role ?? 'employee';
+        return in_array($userRole, ['admin', 'hr', 'manager', 'payroll', 'finance'], true)
+            || $user->isAdmin()
+            || $user->isHR()
+            || $user->isManager()
+            || $user->hasPermission('approve-offboarding')
+            || $user->hasPermission('manage-offboarding-tasks')
+            || $user->hasPermission('conduct-exit-interview')
+            || $user->hasPermission('manage-offboarding-settlement')
+            || $user->hasPermission('unlock-employee-profile');
+    }
+
+    private function getOffboardingPolicies(?int $companyId): array
+    {
+        return [
+            'minimum_notice_days'               => (int) Setting::get('minimum_notice_days', 30, $companyId),
+            'require_asset_clearance'           => filter_var(Setting::get('require_asset_clearance', true, $companyId), FILTER_VALIDATE_BOOLEAN),
+            'require_finance_clearance'         => filter_var(Setting::get('require_finance_clearance', true, $companyId), FILTER_VALIDATE_BOOLEAN),
+            'require_exit_interview'            => filter_var(Setting::get('require_exit_interview', true, $companyId), FILTER_VALIDATE_BOOLEAN),
+            'auto_archive_employee_on_complete' => filter_var(Setting::get('auto_archive_employee_on_complete', true, $companyId), FILTER_VALIDATE_BOOLEAN),
+            'offboarding_send_email'            => filter_var(Setting::get('offboarding_send_email', true, $companyId), FILTER_VALIDATE_BOOLEAN),
+            'offboarding_send_sms'              => filter_var(Setting::get('offboarding_send_sms', false, $companyId), FILTER_VALIDATE_BOOLEAN),
+        ];
+    }
+
+    private function computeClearanceSummary(OffboardingRequest $offboarding, ?array $policies = null): array
+    {
+        $policies = $policies ?? $this->getOffboardingPolicies($offboarding->employee?->company_id);
+        $tasks = $offboarding->tasks()
+            ->whereNotIn('task_type', ['exit_interview', 'salary_settlement'])
+            ->get();
+
+        $total = $tasks->count();
+        $completed = $tasks->where('status', 'completed')->count();
+        $skipped = $tasks->where('status', 'skipped')->count();
+        $pendingTasks = $tasks->whereNotIn('status', ['completed', 'skipped']);
+        $pending = $pendingTasks->count();
+
+        $assetPending = $policies['require_asset_clearance']
+            ? $pendingTasks->whereIn('task_type', ['asset_return', 'access_revocation'])->count()
+            : 0;
+        $financePending = $policies['require_finance_clearance']
+            ? $pendingTasks->where('assigned_role', 'finance')->count()
+            : 0;
+
+        return [
+            'total'           => $total,
+            'completed'       => $completed,
+            'skipped'         => $skipped,
+            'pending'         => $pending,
+            'asset_pending'   => $assetPending,
+            'finance_pending' => $financePending,
+            'all_cleared'     => $pending === 0 && $assetPending === 0 && $financePending === 0,
+        ];
+    }
+
     private function assertCanManageOffboarding($user, $offboarding = null): void
     {
         if (!$user) {
             abort(403, 'Unauthorized.');
         }
 
-        $userRole = $user->role ?? 'employee';
-        $isManagementRole = in_array($userRole, ['admin', 'hr', 'manager'])
-            || $user->isAdmin() || $user->isHR() || $user->isManager();
-
-        if ($isManagementRole) {
-            // Management may only act inside their own company unless they are admin.
-            if (!$user->isAdmin() && $offboarding && $user->employee_id && $user->employee) {
-                $companyId = $user->employee->company_id;
+        if ($this->isManagementActor($user)) {
+            if (!$user->isAdmin() && $offboarding) {
+                $offboarding->loadMissing('employee');
                 $targetCompanyId = $offboarding->employee?->company_id;
-                if ($companyId && $targetCompanyId && (int) $companyId !== (int) $targetCompanyId) {
+                $isReportingMgr = $offboarding->employee && $user->isReportingManagerFor($offboarding->employee);
+                if ($targetCompanyId && !$user->canAccessCompany($targetCompanyId) && !$isReportingMgr) {
                     abort(403, 'Unauthorized branch access.');
                 }
             }
@@ -416,8 +537,7 @@ class OffboardingController extends Controller
             return;
         }
 
-        // A plain employee may only manage their own request.
-        if ($offboarding) {
+        if ($offboarding && $user->isEmployee()) {
             $currentEmployeeId = $user->employee_id ?: \App\Models\Employee::where('email', $user->email)->value('id');
             if (!$currentEmployeeId || (int) $offboarding->employee_id !== (int) $currentEmployeeId) {
                 abort(403, 'Unauthorized access to this offboarding request.');
@@ -438,45 +558,58 @@ class OffboardingController extends Controller
             'comments' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        // Only management roles may approve an offboarding request. Without this
-        // guard any authenticated employee could approve (and record themselves
-        // as the manager approver of) somebody else's offboarding.
-        $this->assertCanManageOffboarding($user);
+        if (!$this->isManagementActor($user)) {
+            abort(403, 'Unauthorized. Only management or offboarding approvers can approve.');
+        }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
         // Separation of duties: the "manager" approval must be performed by a
-        // manager, the "hr" approval by HR. An admin may act in either capacity.
-        if ($request->role === 'manager' && !$user->isAdmin() && !$user->isManager()) {
+        // manager / reporting manager, the "hr" approval by HR. Admin or approve-offboarding permission holder may act.
+        $isPermittedApprover = $user->hasPermission('approve-offboarding');
+        $isManagerActor = $user->isAdmin() || $user->isManager() || $isPermittedApprover
+            || ($offboarding->employee && $user->isReportingManagerFor($offboarding->employee));
+        $isHrActor = $user->isAdmin() || $user->isHR() || $isPermittedApprover;
+
+        if ($request->role === 'manager' && !$isManagerActor) {
             abort(403, 'Only a manager may record the manager approval.');
         }
 
-        if ($request->role === 'hr' && !$user->isAdmin() && !$user->isHR()) {
+        if ($request->role === 'hr' && !$isHrActor) {
             abort(403, 'Only HR may record the HR approval.');
         }
 
-        // A request that has already been approved must not be approved again.
-        if (in_array($offboarding->status, ['approved', 'in_progress', 'exit_interview_pending', 'settlement_pending', 'completed'], true)) {
-            return back()->withErrors(['error' => 'This offboarding request has already been approved.']);
-        }
+        $approved = DB::transaction(function () use ($offboarding, $user, $request) {
+            $locked = OffboardingRequest::whereKey($offboarding->id)->lockForUpdate()->firstOrFail();
 
-        DB::transaction(function () use ($offboarding, $user, $request) {
+            if (in_array($locked->status, ['approved', 'in_progress', 'clearance_pending', 'exit_interview_pending', 'settlement_pending', 'completed'], true)) {
+                return false;
+            }
+
             if ($request->role === 'manager') {
-                $offboarding->update([
+                $locked->update([
                     'manager_id'          => $user->id,
                     'manager_approved_at' => now(),
                 ]);
             } else {
-                $offboarding->update([
-                    'hr_user_id'      => $user->id,
-                    'hr_approved_at'  => now(),
-                    'status'          => 'approved',
+                $locked->update([
+                    'hr_user_id'     => $user->id,
+                    'hr_approved_at' => now(),
+                    'status'         => 'in_progress',
                 ]);
-                // Generate default checklist on HR approval
-                if ($offboarding->tasks()->count() === 0) {
-                    $offboarding->generateDefaultTasks();
+                // Generate default departmental clearance checklist on HR approval
+                if ($locked->clearanceTasks()->count() === 0) {
+                    $locked->generateDefaultTasks();
                 }
-                $offboarding->update(['status' => 'in_progress']);
             }
+
+            return true;
         });
+
+        if (!$approved) {
+            return back()->withErrors(['error' => 'This offboarding request has already been approved.']);
+        }
+
+        $offboarding->refresh();
 
         NotificationService::notifyEmployee(
             $offboarding->employee_id,
@@ -497,8 +630,15 @@ class OffboardingController extends Controller
     {
         $request->validate(['reason' => ['required', 'string', 'max:1000']]);
 
-        // Only management roles may cancel an offboarding request.
-        $this->assertCanManageOffboarding(Auth::user());
+        $user = Auth::user();
+        if (!$this->isManagementActor($user)) {
+            abort(403, 'Unauthorized.');
+        }
+        $this->assertCanManageOffboarding($user, $offboarding);
+
+        if ($offboarding->status === 'completed') {
+            return back()->withErrors(['error' => 'Completed offboarding requests cannot be rejected.']);
+        }
 
         $offboarding->update([
             'status'  => 'cancelled',
@@ -522,41 +662,112 @@ class OffboardingController extends Controller
 
     public function updateTask(Request $request, OffboardingRequest $offboarding, OffboardingTask $task)
     {
+        if ((int) $task->offboarding_request_id !== (int) $offboarding->id) {
+            abort(404, 'Clearance task does not belong to this offboarding request.');
+        }
+
+        $user = Auth::user();
+        if (!$this->isManagementActor($user)) {
+            abort(403, 'Unauthorized. Only management or clearance operators can update clearance tasks.');
+        }
+        $this->assertCanManageOffboarding($user, $offboarding);
+
+        if (in_array($offboarding->status, ['completed', 'cancelled'], true)) {
+            return back()->withErrors(['error' => 'Clearance tasks cannot be modified after offboarding is completed or cancelled.']);
+        }
+
         $request->validate([
             'status'           => ['required', 'in:pending,in_progress,completed,skipped'],
             'completion_notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $task->update([
-            'status'           => $request->status,
-            'completion_notes' => $request->completion_notes,
-            'completed_at'     => $request->status === 'completed' ? now() : null,
-            'assigned_to'      => $task->assigned_to ?? Auth::id(),
-        ]);
+        DB::transaction(function () use ($offboarding, $task, $request) {
+            $task->update([
+                'status'           => $request->status,
+                'completion_notes' => $request->completion_notes,
+                'completed_at'     => $request->status === 'completed' ? now() : null,
+                'assigned_to'      => $task->assigned_to ?? Auth::id(),
+            ]);
 
-        // Auto-advance status if all tasks done
-        $pending = $offboarding->tasks()->whereNotIn('status', ['completed', 'skipped'])->count();
-        if ($pending === 0 && $offboarding->status === 'in_progress') {
-            $offboarding->update(['status' => 'exit_interview_pending']);
-        }
+            $offboarding->loadMissing('employee');
+            $summary = $this->computeClearanceSummary($offboarding);
+
+            if ($summary['all_cleared'] && in_array($offboarding->status, ['in_progress', 'clearance_pending', 'approved'], true)) {
+                $nextStatus = $offboarding->exitInterview()->exists()
+                    ? 'settlement_pending'
+                    : 'exit_interview_pending';
+                $offboarding->update(['status' => $nextStatus]);
+            } elseif (!$summary['all_cleared'] && in_array($offboarding->status, ['exit_interview_pending', 'settlement_pending'], true)) {
+                $offboarding->update(['status' => 'in_progress']);
+            }
+        });
 
         return back()->with('success', 'Task updated.');
     }
 
     // ─── Exit Interview ──────────────────────────────────────────────────────────
 
+    private function authorizeExitInterview(OffboardingRequest $offboarding): void
+    {
+        $user = Auth::user();
+        $isOwner = $user->employee_id && (int) $user->employee_id === (int) $offboarding->employee_id;
+        $isAuthorizedApprover = $user->isAdmin()
+            || $user->isHR()
+            || $user->hasPermission('approve-offboarding')
+            || $user->hasPermission('conduct-exit-interview')
+            || ($offboarding->employee && $user->isReportingManagerFor($offboarding->employee));
+
+        if (!$isOwner && !$isAuthorizedApprover) {
+            abort(403, 'Unauthorized access to exit interview.');
+        }
+
+        if (!$user->isAdmin() && !$isOwner && $offboarding->employee) {
+            if (!$user->canAccessCompany($offboarding->employee->company_id) && !$user->isReportingManagerFor($offboarding->employee)) {
+                abort(403, 'Unauthorized access to offboarding record of another branch.');
+            }
+        }
+    }
+
     public function exitInterview(OffboardingRequest $offboarding)
     {
-        $offboarding->load('employee', 'exitInterview.conductor');
+        $offboarding->load('employee.company', 'employee.department', 'exitInterview.conductor');
+        $this->authorizeExitInterview($offboarding);
+
+        $user = Auth::user();
+        $isManagementUser = $user->isAdmin()
+            || $user->isHR()
+            || $user->isManager()
+            || $user->hasPermission('conduct-exit-interview')
+            || $user->hasPermission('approve-offboarding');
+
+        $exitInterview = $offboarding->exitInterview;
+        if ($exitInterview && !$isManagementUser) {
+            $exitInterview->additional_comments = null;
+        }
 
         return Inertia::render('Offboarding/ExitInterview', [
-            'offboarding'   => $offboarding,
-            'exitInterview' => $offboarding->exitInterview,
+            'offboarding'      => $offboarding,
+            'exitInterview'    => $exitInterview,
+            'isManagementUser' => $isManagementUser,
         ]);
     }
 
     public function storeExitInterview(Request $request, OffboardingRequest $offboarding)
     {
+        $offboarding->loadMissing('employee');
+        $this->authorizeExitInterview($offboarding);
+
+        if (in_array($offboarding->status, ['completed', 'cancelled'], true)) {
+            return back()->withErrors(['error' => 'Exit interview cannot be modified once offboarding is completed or cancelled.']);
+        }
+
+        $user = Auth::user();
+        $isManagementUser = $user->isAdmin()
+            || $user->isHR()
+            || $user->isManager()
+            || $user->hasPermission('conduct-exit-interview')
+            || $user->hasPermission('approve-offboarding');
+
         $validated = $request->validate([
             'reason_for_leaving'          => ['nullable', 'string', 'max:2000'],
             'job_satisfaction_rating'     => ['nullable', 'integer', 'min:1', 'max:5'],
@@ -570,42 +781,95 @@ class OffboardingController extends Controller
             'rehire_eligible'             => ['boolean'],
         ]);
 
-        OffboardingExitInterview::updateOrCreate(
-            ['offboarding_request_id' => $offboarding->id],
-            array_merge($validated, [
-                'employee_id'  => $offboarding->employee_id,
-                'conducted_by' => Auth::id(),
-                'conducted_at' => now(),
-            ])
-        );
+        if (!$isManagementUser) {
+            unset($validated['additional_comments'], $validated['rehire_eligible']);
+        }
 
-        // Advance status
-        if ($offboarding->status === 'exit_interview_pending') {
+        DB::transaction(function () use ($offboarding, $validated) {
+            OffboardingExitInterview::updateOrCreate(
+                ['offboarding_request_id' => $offboarding->id],
+                array_merge($validated, [
+                    'employee_id'  => $offboarding->employee_id,
+                    'conducted_by' => Auth::id(),
+                    'conducted_at' => now(),
+                ])
+            );
+
+            // Sync any legacy exit_interview checklist row
+            $offboarding->tasks()->where('task_type', 'exit_interview')->update([
+                'status'       => 'completed',
+                'completed_at' => now(),
+            ]);
+
+            $summary = $this->computeClearanceSummary($offboarding);
+            if ($offboarding->status === 'exit_interview_pending'
+                || ($summary['all_cleared'] && in_array($offboarding->status, ['in_progress', 'clearance_pending', 'approved'], true))) {
+                $offboarding->update(['status' => 'settlement_pending']);
+            }
+        });
+
+        return redirect()->route('offboarding.show', $offboarding)
+            ->with('success', 'Exit interview recorded successfully.');
+    }
+
+    // ─── Proceed to Settlement (when Exit Interview is optional) ──────────────────
+
+    public function proceedToSettlement(OffboardingRequest $offboarding)
+    {
+        $user = Auth::user();
+        if (!$user->isAdmin() && !$user->isHR() && !in_array($user->role, ['payroll', 'finance'], true)
+            && !$user->hasPermission('manage-offboarding-settlement') && !$user->hasPermission('approve-offboarding')) {
+            abort(403, 'Unauthorized to advance offboarding to settlement.');
+        }
+        $this->assertCanManageOffboarding($user, $offboarding);
+
+        $offboarding->loadMissing('employee');
+        $policies = $this->getOffboardingPolicies($offboarding->employee?->company_id);
+        $summary = $this->computeClearanceSummary($offboarding, $policies);
+
+        if (!$summary['all_cleared']) {
+            return back()->withErrors(['error' => 'All departmental clearance tasks must be completed before proceeding to settlement.']);
+        }
+
+        if ($policies['require_exit_interview'] && !$offboarding->exitInterview()->exists()) {
+            return back()->withErrors(['error' => 'Exit interview is mandatory before F&F Settlement can begin. Please complete the Exit Interview first.']);
+        }
+
+        if (in_array($offboarding->status, ['in_progress', 'clearance_pending', 'exit_interview_pending'], true)) {
             $offboarding->update(['status' => 'settlement_pending']);
         }
 
-        // Mark exit interview task complete
-        $offboarding->tasks()->where('task_type', 'exit_interview')->update([
-            'status'       => 'completed',
-            'completed_at' => now(),
-        ]);
-
-        return redirect()->route('offboarding.show', $offboarding)
-            ->with('success', 'Exit interview recorded.');
+        return back()->with('success', 'Offboarding moved to Final Settlement (F&F) stage.');
     }
 
     // ─── Settlement Preview ──────────────────────────────────────────────────────
 
     public function settlementPreview(Request $request, OffboardingRequest $offboarding)
     {
-        $offboarding->load('employee.salaryStructure', 'employee.leaveBalances.leaveType');
+        $user = Auth::user();
+        if (!$user->isAdmin() && !$user->isHR() && !in_array($user->role, ['payroll', 'finance'], true)
+            && !$user->hasPermission('manage-offboarding-settlement')) {
+            abort(403, 'Unauthorized. Only HR, Payroll, Finance, or Administrator can calculate F&F settlement.');
+        }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
-        $employee  = $offboarding->employee;
-        $rawLwd    = $offboarding->actual_last_working_day ?? $offboarding->proposed_last_working_day;
-        $lwd       = $rawLwd instanceof Carbon ? $rawLwd : ($rawLwd ? Carbon::parse((string) $rawLwd) : Carbon::today());
-        $structure = $employee->salaryStructure;
+        if (in_array($offboarding->status, ['completed', 'cancelled'], true)) {
+            return back()->withErrors(['error' => 'Settlement cannot be recalculated on a completed or cancelled offboarding request.']);
+        }
 
-        $basicMonthly = $structure ? (float) $structure->basic_salary : 0;
+        $offboarding->load('employee.salaryStructures.component', 'employee.leaveBalances.leaveType');
+        $employee = $offboarding->employee;
+        $policies = $this->getOffboardingPolicies($employee?->company_id);
+        $summary = $this->computeClearanceSummary($offboarding, $policies);
+
+        if ($policies['require_exit_interview'] && !$offboarding->exitInterview()->exists()) {
+            return back()->withErrors(['error' => 'Please complete the Exit Interview before calculating Final Settlement (F&F).']);
+        }
+
+        $rawLwd = $offboarding->actual_last_working_day ?? $offboarding->proposed_last_working_day;
+        $lwd    = $rawLwd instanceof Carbon ? $rawLwd : ($rawLwd ? Carbon::parse((string) $rawLwd) : Carbon::today());
+
+        $basicMonthly = (float) ($employee->basic_salary ?? 0);
         $dailyRate    = $basicMonthly > 0 ? $basicMonthly / 26 : 0;
 
         // Days worked in final month
@@ -613,11 +877,11 @@ class OffboardingController extends Controller
         $workedDays   = $startOfMonth->diffInWeekdays($lwd) + 1;
         $basicTillLwd = round($dailyRate * $workedDays, 2);
 
-        // Leave encashment (earned leave balance × daily rate)
+        // Leave encashment (earned / annual encashable balance × daily rate)
         $earnedLeaveBalance = $employee->leaveBalances
-            ->filter(fn($b) => $b->leaveType && strtolower($b->leaveType->name) === 'earned leave')
-            ->sum('balance');
-        $leaveEncashment = round($dailyRate * $earnedLeaveBalance, 2);
+            ->filter(fn($b) => $b->leaveType && in_array(strtolower(trim($b->leaveType->name)), ['earned leave', 'annual leave'], true))
+            ->sum(fn($b) => (float) ($b->remaining_days ?? $b->balance ?? 0));
+        $leaveEncashment = round($dailyRate * max(0, $earnedLeaveBalance), 2);
 
         // Gratuity: 15/26 × last drawn basic × years of service (≥5 years)
         $joiningDate    = $employee->joined_date instanceof Carbon ? $employee->joined_date : ($employee->joined_date ? Carbon::parse($employee->joined_date) : null);
@@ -628,20 +892,35 @@ class OffboardingController extends Controller
         $noticePay = $offboarding->notice_pay_applicable ? (float) ($offboarding->notice_pay_amount ?? 0) : 0;
 
         // Loan/Advance deductions (outstanding)
-        $loanDeduction    = $employee->getLoanDeduction(now()->month, now()->year) ?? 0;
-        $advanceDeduction = $employee->getAdvanceDeduction(now()->month, now()->year) ?? 0;
-        $deductionsTotal  = $loanDeduction + $advanceDeduction;
+        $loanDeduction    = $employee->getLoanDeduction($lwd->month, $lwd->year) ?? 0;
+        $advanceDeduction = $employee->getAdvanceDeduction($lwd->month, $lwd->year) ?? 0;
+        $deductionsTotal  = round($loanDeduction + $advanceDeduction, 2);
 
-        $netSettlement = $basicTillLwd + $leaveEncashment + $gratuity + $noticePay - $deductionsTotal;
+        $netSettlement = round($basicTillLwd + $leaveEncashment + $gratuity + $noticePay - $deductionsTotal, 2);
 
-        // Save preview to request
-        $offboarding->update([
-            'basic_salary_till_lwd'   => $basicTillLwd,
-            'leave_encashment_amount' => $leaveEncashment,
-            'gratuity_amount'         => $gratuity,
-            'deductions_total'        => $deductionsTotal,
-            'net_settlement_amount'   => max(0, $netSettlement),
-        ]);
+        DB::transaction(function () use ($offboarding, $summary, $policies, $basicTillLwd, $leaveEncashment, $gratuity, $deductionsTotal, $netSettlement) {
+            $updateData = [
+                'basic_salary_till_lwd'   => $basicTillLwd,
+                'leave_encashment_amount' => $leaveEncashment,
+                'gratuity_amount'         => $gratuity,
+                'deductions_total'        => $deductionsTotal,
+                'net_settlement_amount'   => max(0, $netSettlement),
+            ];
+
+            if ($summary['all_cleared']
+                && (!$policies['require_exit_interview'] || $offboarding->exitInterview()->exists())
+                && in_array($offboarding->status, ['in_progress', 'clearance_pending', 'exit_interview_pending'], true)) {
+                $updateData['status'] = 'settlement_pending';
+            }
+
+            $offboarding->update($updateData);
+
+            // Sync any legacy settlement checklist row
+            $offboarding->tasks()->where('task_type', 'salary_settlement')->update([
+                'status'       => 'completed',
+                'completed_at' => now(),
+            ]);
+        });
 
         return back()->with([
             'success'    => 'Settlement preview calculated.',
@@ -654,7 +933,7 @@ class OffboardingController extends Controller
                 'net_settlement'    => max(0, $netSettlement),
                 'years_of_service'  => $yearsOfService,
                 'worked_days'       => $workedDays,
-                'daily_rate'        => $dailyRate,
+                'daily_rate'        => round($dailyRate, 2),
             ],
         ]);
     }
@@ -664,16 +943,37 @@ class OffboardingController extends Controller
     public function complete(Request $request, OffboardingRequest $offboarding)
     {
         $user = Auth::user();
-        if (!$user->isAdmin() && !in_array($user->role, ['admin', 'hr', 'payroll'])) {
+        if (!$user->isAdmin() && !$user->isHR() && !in_array($user->role, ['payroll', 'finance'], true)
+            && !$user->hasPermission('manage-offboarding-settlement')) {
             abort(403, 'Unauthorized. Only HR, Payroll, or Administrator can complete offboarding.');
         }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
         $request->validate([
             'actual_last_working_day' => ['required', 'date'],
         ]);
 
-        DB::transaction(function () use ($offboarding, $request) {
-            $offboarding->update([
+        $offboarding->loadMissing('employee');
+        $empCompanyId = $offboarding->employee?->company_id;
+        $policies = $this->getOffboardingPolicies($empCompanyId);
+        $summary = $this->computeClearanceSummary($offboarding, $policies);
+
+        if (!$summary['all_cleared']) {
+            return back()->withErrors(['error' => 'Cannot complete offboarding until all required departmental clearances are finished.']);
+        }
+
+        if ($policies['require_exit_interview'] && !$offboarding->exitInterview()->exists()) {
+            return back()->withErrors(['error' => 'Exit interview is required by company policy before completing offboarding.']);
+        }
+
+        $completedNow = DB::transaction(function () use ($offboarding, $request, $policies) {
+            $locked = OffboardingRequest::whereKey($offboarding->id)->lockForUpdate()->firstOrFail();
+
+            if (in_array($locked->status, ['completed', 'cancelled'], true)) {
+                return false;
+            }
+
+            $locked->update([
                 'status'                  => 'completed',
                 'actual_last_working_day' => $request->actual_last_working_day,
                 'completed_at'            => now(),
@@ -682,21 +982,32 @@ class OffboardingController extends Controller
                 'settlement_approved_at'  => now(),
             ]);
 
-            $exitStatus = match($offboarding->separation_reason) {
+            $exitStatus = match($locked->separation_reason) {
                 'termination'         => 'Terminated',
                 'contract_completion' => 'End of Contract',
                 'absconding'          => 'Abscond',
                 default               => 'Resigned',
             };
 
-            // Lock employee profile, set inactive and store exit metadata
-            $offboarding->employee->update([
-                'manual_status'     => 'inactive',
-                'exit_status'       => $exitStatus,
-                'exit_date'         => $request->actual_last_working_day,
-                'exit_reason'       => $offboarding->remarks ?? 'Separation completed through Offboarding process.',
-            ]);
+            $empUpdate = [
+                'exit_status' => $exitStatus,
+                'exit_date'   => $request->actual_last_working_day,
+                'exit_reason' => $locked->remarks ?? 'Separation completed through Offboarding process.',
+            ];
+            if ($policies['auto_archive_employee_on_complete']) {
+                $empUpdate['manual_status'] = 'inactive';
+            }
+
+            $locked->employee?->update($empUpdate);
+
+            return true;
         });
+
+        if (!$completedNow) {
+            return back()->withErrors(['error' => 'This offboarding request is already completed or cancelled.']);
+        }
+
+        $offboarding->refresh();
 
         // Notify the employee about completion
         NotificationService::notifyEmployee(
@@ -710,9 +1021,7 @@ class OffboardingController extends Controller
         );
 
         // Auto-send relieving certificate by email if setting is enabled
-        $empCompanyId = $offboarding->employee?->company_id;
-        $sendEmail = Setting::get('offboarding_send_email', '1', $empCompanyId) === '1';
-        if ($sendEmail) {
+        if ($policies['offboarding_send_email']) {
             try {
                 $this->dispatchRelievingEmail($offboarding);
             } catch (\Exception $e) {
@@ -720,8 +1029,21 @@ class OffboardingController extends Controller
             }
         }
 
+        // Optional SMS alert if enabled
+        if ($policies['offboarding_send_sms'] && !empty($offboarding->employee?->mobile)) {
+            try {
+                app(\App\Services\SmsService::class)->sendSms(
+                    $offboarding->employee->mobile,
+                    "Your offboarding ({$offboarding->request_number}) has been completed.",
+                    $empCompanyId
+                );
+            } catch (\Exception $e) {
+                \Illuminate\Support\Facades\Log::error('Offboarding SMS notification failed: ' . $e->getMessage());
+            }
+        }
+
         return redirect()->route('offboarding.show', $offboarding)
-            ->with('success', 'Offboarding completed. Employee profile has been locked and relieving certificate sent by email.');
+            ->with('success', 'Offboarding completed. Employee record updated and relieving certificate processed.');
     }
 
     // ─── Unlock / Reactivate Profile ─────────────────────────────────────────────
@@ -729,9 +1051,10 @@ class OffboardingController extends Controller
     public function unlockProfile(Request $request, OffboardingRequest $offboarding)
     {
         $user = Auth::user();
-        if (!$user->isAdmin() && !in_array($user->role, ['admin', 'hr'])) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('unlock-employee-profile')) {
             abort(403, 'Unauthorized. Only HR or Administrator can unlock an employee profile.');
         }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
         DB::transaction(function () use ($offboarding) {
             $offboarding->employee->update([
@@ -772,28 +1095,44 @@ class OffboardingController extends Controller
             ->with('success', 'Offboarding request deleted.');
     }
 
+    /**
+     * Build the relieving certificate PDF using configured template and signatory settings.
+     */
+    private function buildRelievingLetterPdf(OffboardingRequest $offboarding)
+    {
+        $offboarding->loadMissing(['employee.company', 'employee.department']);
+        $employee = $offboarding->employee;
+        $company  = $employee?->company;
+        $companyId = $company?->id ?? null;
+
+        $allowed  = ['relieving_letter', 'relieving_letter_classic', 'relieving_letter_modern', 'relieving_letter_comprehensive'];
+        $template = Setting::get('relieving_letter_template', 'relieving_letter', $companyId);
+        if (!in_array($template, $allowed, true)) {
+            $template = 'relieving_letter';
+        }
+
+        $signatoryName = Setting::get('relieving_letter_signatory_name', 'Authorized Signatory', $companyId);
+        $signatoryTitle = Setting::get('relieving_letter_signatory_title', 'Human Resources & People Operations', $companyId);
+
+        return \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.' . $template, [
+            'offboarding'    => $offboarding,
+            'employee'       => $employee,
+            'company'        => $company,
+            'signatoryName'  => $signatoryName,
+            'signatoryTitle' => $signatoryTitle,
+        ])->setPaper('a4', 'portrait');
+    }
+
     // ─── Relieving Letter: Download PDF ─────────────────────────────────────────
 
     public function generateRelievingLetter(OffboardingRequest $offboarding)
     {
-        $offboarding->load(['employee.company', 'employee.department']);
+        $this->assertCanManageOffboarding(Auth::user(), $offboarding);
+        $pdf = $this->buildRelievingLetterPdf($offboarding);
         $employee = $offboarding->employee;
-        $company  = $employee->company;
 
-        // Use the admin-configured template (allowlisted)
-        $allowed  = ['relieving_letter', 'relieving_letter_classic', 'relieving_letter_modern', 'relieving_letter_comprehensive'];
-        $template = Setting::get('relieving_letter_template', 'relieving_letter', $company?->id ?? null);
-        if (!in_array($template, $allowed)) {
-            $template = 'relieving_letter';
-        }
-
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.' . $template, [
-            'offboarding' => $offboarding,
-            'employee'    => $employee,
-            'company'     => $company,
-        ])->setPaper('a4', 'portrait');
-
-        $fileName = 'Relieving_Certificate_' . str_replace(' ', '_', $employee->name) . '_' . now()->format('Ymd') . '.pdf';
+        $safeEmpName = preg_replace('/[\/\\\\\x00-\x1F]+/', '_', (string) ($employee?->name ?? 'Employee'));
+        $fileName = 'Relieving_Certificate_' . str_replace(' ', '_', $safeEmpName) . '_' . now()->format('Ymd') . '.pdf';
         return $pdf->download($fileName);
     }
 
@@ -801,23 +1140,11 @@ class OffboardingController extends Controller
 
     public function previewRelievingLetter(OffboardingRequest $offboarding)
     {
-        $offboarding->load(['employee.company', 'employee.department']);
+        $this->assertCanManageOffboarding(Auth::user(), $offboarding);
+        $pdf = $this->buildRelievingLetterPdf($offboarding);
         $employee = $offboarding->employee;
-        $company  = $employee->company;
 
-        $allowed  = ['relieving_letter', 'relieving_letter_classic', 'relieving_letter_modern', 'relieving_letter_comprehensive'];
-        $template = Setting::get('relieving_letter_template', 'relieving_letter', $company?->id ?? null);
-        if (!in_array($template, $allowed)) {
-            $template = 'relieving_letter';
-        }
-
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.' . $template, [
-            'offboarding' => $offboarding,
-            'employee'    => $employee,
-            'company'     => $company,
-        ])->setPaper('a4', 'portrait');
-
-        $fileName = 'Preview_Relieving_' . ($employee->employee_code ?? $employee->id) . '.pdf';
+        $fileName = 'Preview_Relieving_' . ($employee?->employee_code ?? $employee?->id ?? $offboarding->id) . '.pdf';
         return $pdf->stream($fileName);
     }
 
@@ -826,9 +1153,10 @@ class OffboardingController extends Controller
     public function sendRelievingEmail(Request $request, OffboardingRequest $offboarding)
     {
         $user = Auth::user();
-        if (!$user->isAdmin() && !in_array($user->role, ['admin', 'hr'])) {
+        if (!$user->isAdmin() && !$user->isHR()) {
             abort(403, 'Unauthorized. Only HR or Administrator can send relieving certificates.');
         }
+        $this->assertCanManageOffboarding($user, $offboarding);
 
         if ($offboarding->status !== 'completed') {
             return back()->withErrors(['error' => 'Relieving certificate can only be sent after offboarding is fully completed.']);
@@ -850,26 +1178,15 @@ class OffboardingController extends Controller
     {
         $offboarding->loadMissing(['employee.company', 'employee.department']);
         $employee = $offboarding->employee;
-        $company  = $employee->company;
 
         if (!$employee || !$employee->email) {
             return;
         }
 
-        $allowed  = ['relieving_letter', 'relieving_letter_classic', 'relieving_letter_modern', 'relieving_letter_comprehensive'];
-        $template = Setting::get('relieving_letter_template', 'relieving_letter', $company?->id ?? null);
-        if (!in_array($template, $allowed)) {
-            $template = 'relieving_letter';
-        }
-
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.' . $template, [
-            'offboarding' => $offboarding,
-            'employee'    => $employee,
-            'company'     => $company,
-        ])->setPaper('a4', 'portrait');
-
+        $pdf = $this->buildRelievingLetterPdf($offboarding);
         $pdfContent = $pdf->output();
-        $fileName   = 'Relieving_Certificate_' . str_replace(' ', '_', $employee->name) . '_' . now()->format('Ymd') . '.pdf';
+        $safeName   = preg_replace('/[\/\\\\\x00-\x1F]+/', '_', (string) $employee->name);
+        $fileName   = 'Relieving_Certificate_' . str_replace(' ', '_', $safeName) . '_' . now()->format('Ymd') . '.pdf';
 
         Mail::to($employee->email)
             ->queue(new RelievingCertificateMail($offboarding, $pdfContent, $fileName));

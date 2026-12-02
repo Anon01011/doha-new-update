@@ -89,9 +89,19 @@ class SalaryModificationTest extends TestCase
             $viewPerm->id, $editPerm->id, $viewSalaryPerm->id, $editSalaryPerm->id
         ]);
 
-        // Cross-branch Manager (Branch B, but has edit salary permission)
+        // Cross-branch Manager (Branch B, managing targetEmployee cross-branch, with edit salary permission)
+        $managerEmployee = Employee::create([
+            'name' => 'Cross Branch Manager',
+            'employee_code' => 'MGR-' . uniqid(),
+            'gender' => 'Male',
+            'company_id' => $this->companyB->id,
+            'status' => 'Active',
+        ]);
+        $this->targetEmployee->update(['reports_to_id' => $managerEmployee->id]);
+
         $this->manager = User::factory()->create([
             'company_id' => $this->companyB->id,
+            'employee_id' => $managerEmployee->id,
             'role' => 'manager',
         ]);
         $this->manager->permissions()->sync([

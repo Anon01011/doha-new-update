@@ -416,26 +416,36 @@ class BackupController extends Controller
                     $this->restoreFromJson($jsonData);
                 }
 
-                // 2. Restore Media Files
+                // 2. Restore Media Files (allowlisted safe extensions only, no symlink creation)
                 $storageExtractPath = $extractPath . '/storage';
                 if (File::exists($storageExtractPath)) {
                     $targetStoragePath = storage_path('app/public');
                     if (!File::exists($targetStoragePath)) {
                         File::makeDirectory($targetStoragePath, 0755, true);
                     }
-                    File::copyDirectory($storageExtractPath, $targetStoragePath);
+                    $allowedMediaExtensions = [
+                        'jpg', 'jpeg', 'png', 'gif', 'webp', 'ico', 'pdf', 'doc', 'docx',
+                        'xls', 'xlsx', 'csv', 'txt', 'ppt', 'pptx', 'mp4', 'zip',
+                    ];
+                    foreach (File::allFiles($storageExtractPath) as $extractedFile) {
+                        $fileExt = strtolower($extractedFile->getExtension());
+                        if (!in_array($fileExt, $allowedMediaExtensions, true)) {
+                            continue;
+                        }
+                        $relPath = str_replace('\\', '/', $extractedFile->getRelativePathname());
+                        if (str_contains($relPath, '..') || str_starts_with($relPath, '/')) {
+                            continue;
+                        }
+                        $destFile = $targetStoragePath . DIRECTORY_SEPARATOR . $relPath;
+                        File::ensureDirectoryExists(dirname($destFile));
+                        File::copy($extractedFile->getRealPath(), $destFile);
+                    }
                 }
 
                 // Cleanup temp folder
                 File::deleteDirectory($extractPath);
 
-                // Re-link public storage and clear cache for cross-domain portability
-                try {
-                    \Illuminate\Support\Facades\Artisan::call('storage:link');
-                } catch (\Exception $e) {
-                    \Illuminate\Support\Facades\Log::warning('Backup restore: storage:link failed', ['error' => $e->getMessage()]);
-                }
-
+                // Clear caches (never re-create public/storage symlink as media is served via auth-gated /storage route)
                 try {
                     \Illuminate\Support\Facades\Artisan::call('cache:clear');
                     \Illuminate\Support\Facades\Artisan::call('config:clear');

@@ -9,6 +9,7 @@ use App\Models\Department;
 use App\Models\Setting;
 use App\Services\CurrencyService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class EmployeeEvaluationController extends Controller
@@ -472,60 +473,67 @@ class EmployeeEvaluationController extends Controller
             abort(403, 'Unauthorized. Only HR or Admin can approve and close appraisals.');
         }
 
+        $evaluation->loadMissing('employee');
+        if (!$user->isAdmin() && !$user->canAccessCompany($evaluation->employee?->company_id) && !$user->isReportingManagerFor($evaluation->employee_id)) {
+            abort(403, 'Unauthorized access to evaluation of another branch.');
+        }
+        if (!$user->isAdmin() && $user->employee_id && (int) $evaluation->employee_id === (int) $user->employee_id) {
+            abort(403, 'Unauthorized. You cannot approve your own performance appraisal.');
+        }
+
         $applyIncrement = $request->boolean('apply_increment', true);
         $applyPromotion = $request->boolean('apply_promotion', true);
 
-        // ---------------------------------------------------------------
-        // Apply Salary Increment
-        // Priority: use increment_recommended (fixed amount) if > 0,
-        // otherwise calculate from increment_percentage.
-        // Both fields are mutually exclusive in the UI (only one is sent).
-        // ---------------------------------------------------------------
-        if ($applyIncrement) {
-            $fixedAmt = (float) ($evaluation->increment_recommended ?? 0);
-            $pctAmt   = (float) ($evaluation->increment_percentage ?? 0);
+        $approved = DB::transaction(function () use ($evaluation, $user, $applyIncrement, $applyPromotion) {
+            $locked = EmployeeEvaluation::with('employee')->whereKey($evaluation->id)->lockForUpdate()->first();
+            if (!$locked || $locked->is_locked || $locked->status === 'approved') {
+                return false;
+            }
 
-            if ($fixedAmt > 0 || $pctAmt > 0) {
-                $employee = $evaluation->employee;
-                if ($employee) {
-                    $currentBasic = (float) $employee->basic_salary;
+            // Apply Salary Increment atomically inside transaction
+            if ($applyIncrement) {
+                $fixedAmt = (float) ($locked->increment_recommended ?? 0);
+                $pctAmt   = (float) ($locked->increment_percentage ?? 0);
 
-                    // Determine increment amount
-                    if ($fixedAmt > 0) {
-                        // Fixed amount takes priority
-                        $incrementAmt = $fixedAmt;
-                    } else {
-                        // Percentage-based
-                        $incrementAmt = $currentBasic * ($pctAmt / 100);
+                if ($fixedAmt > 0 || $pctAmt > 0) {
+                    $employee = $locked->employee;
+                    if ($employee) {
+                        $currentBasic = (float) $employee->basic_salary;
+                        $incrementAmt = $fixedAmt > 0 ? $fixedAmt : ($currentBasic * ($pctAmt / 100));
+                        $newBasic = $currentBasic + $incrementAmt;
+
+                        $employee->update([
+                            'basic_salary' => round($newBasic, 2),
+                        ]);
                     }
+                }
+            }
 
-                    $newBasic = $currentBasic + $incrementAmt;
-
+            // Apply Promotion — update designation if recommended
+            if ($applyPromotion && $locked->promotion_recommended && $locked->recommended_designation) {
+                $employee = $locked->employee;
+                if ($employee) {
                     $employee->update([
-                        'basic_salary' => round($newBasic, 2),
+                        'designation' => $locked->recommended_designation,
                     ]);
                 }
             }
+
+            $locked->update([
+                'status'      => 'approved',
+                'approved_by' => $user->id,
+                'approved_at' => now(),
+                'is_locked'   => true,
+            ]);
+
+            return true;
+        });
+
+        if (!$approved) {
+            return redirect()->back()->with('error', 'This appraisal has already been approved and locked.');
         }
 
-        // ---------------------------------------------------------------
-        // Apply Promotion — update designation if recommended
-        // ---------------------------------------------------------------
-        if ($applyPromotion && $evaluation->promotion_recommended && $evaluation->recommended_designation) {
-            $employee = $evaluation->employee ?? $evaluation->fresh()->employee;
-            if ($employee) {
-                $employee->update([
-                    'designation' => $evaluation->recommended_designation,
-                ]);
-            }
-        }
-
-        $evaluation->update([
-            'status'      => 'approved',
-            'approved_by' => $user->id,
-            'approved_at' => now(),
-            'is_locked'   => true,
-        ]);
+        $evaluation->refresh();
 
         // ---------------------------------------------------------------
         // Send Appraisal Letter Email to Employee (if enabled & email exists)

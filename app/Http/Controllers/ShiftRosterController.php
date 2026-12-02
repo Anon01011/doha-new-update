@@ -630,10 +630,18 @@ class ShiftRosterController extends Controller
     {
         try {
             $user = auth()->user();
-            if (!$user->isAdmin() && !$user->hasPermission('view-shift-rosters') && !$user->hasPermission('view-rosters')) {
-                if ($user->isEmployee() && $user->employee_id && $shiftRoster->employee_id !== $user->employee_id) {
-                    abort(403, 'Unauthorized.');
-                }
+            $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+            $canViewAny = $user->isAdmin() || $user->isHR() || $user->isManager()
+                || $user->hasPermission('view-shift-rosters')
+                || $user->hasPermission('view-rosters')
+                || $user->hasPermission('manage-shift-rosters');
+            $isOwner = $empId && (int) $shiftRoster->employee_id === (int) $empId;
+
+            if (!$canViewAny && !$isOwner && !$user->isReportingManagerFor($shiftRoster->employee_id)) {
+                abort(403, 'Unauthorized.');
+            }
+            if (!$user->isAdmin() && !$isOwner && !$user->canAccessCompany($shiftRoster->company_id) && !$user->isReportingManagerFor($shiftRoster->employee_id)) {
+                abort(403, 'Unauthorized access to roster of another branch.');
             }
             $shiftRoster->load(['employee', 'company']);
             return Inertia::render('ShiftRoster/Show', [
@@ -958,10 +966,8 @@ class ShiftRosterController extends Controller
 
             $user = auth()->user();
 
-            if (!$user->isAdmin() && $user->employee_id && $user->employee) {
-                if ($data['company_id'] != $user->employee->company_id) {
-                    abort(403, 'Unauthorized access to another branch.');
-                }
+            if (!$user->isAdmin() && !$user->canAccessCompany($data['company_id'])) {
+                abort(403, 'Unauthorized access to another branch.');
             }
 
             $query = ShiftRoster::where('company_id', $data['company_id'])
@@ -1026,6 +1032,10 @@ class ShiftRosterController extends Controller
                 'week_start'    => 'required|date',
                 'department_id' => 'nullable|exists:departments,id',
             ]);
+
+            if (!$user->isAdmin() && !$user->canAccessCompany($data['company_id'])) {
+                abort(403, 'Unauthorized access to another branch.');
+            }
 
             $query = ShiftRoster::where('company_id', $data['company_id'])
                 ->where('week_start', $data['week_start']);
@@ -2822,9 +2832,25 @@ class ShiftRosterController extends Controller
     // Show a single employee's roster for a week and company
     public function showEmployeeRoster($companySlug, $employeeId, Request $request)
     {
+        $user = auth()->user();
         $week_start = $request->query('week_start');
         $company = Company::where('slug', $companySlug)->first();
         $employee = Employee::with(['weeklyOffs', 'company'])->find($employeeId);
+
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $canViewAny = $user->isAdmin() || $user->isHR() || $user->isManager()
+            || $user->hasPermission('view-shift-rosters')
+            || $user->hasPermission('view-rosters')
+            || $user->hasPermission('manage-shift-rosters');
+        $isSelf = $userEmpId && $employee && (int) $userEmpId === (int) $employee->id;
+
+        if (!$canViewAny && !$isSelf && (!$employee || !$user->isReportingManagerFor($employee))) {
+            abort(403, 'Unauthorized access to employee roster.');
+        }
+
+        if ($employee && !$user->isAdmin() && !$isSelf && !$user->canAccessCompany($employee->company_id) && !$user->isReportingManagerFor($employee)) {
+            abort(403, 'Unauthorized access to employee roster of another branch.');
+        }
 
         if (!$company || !$employee || $employee->company_id !== $company->id) {
             $user = auth()->user();

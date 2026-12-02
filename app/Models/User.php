@@ -426,6 +426,22 @@ class User extends Authenticatable
     }
 
     /**
+     * Check whether the user is allowed to access the specified branch/company.
+     */
+    public function canAccessCompany($companyId): bool
+    {
+        if ($this->isAdmin()) {
+            return true;
+        }
+
+        if (!$companyId) {
+            return false;
+        }
+
+        return $this->getAssignedCompanyIds()->contains((int) $companyId);
+    }
+
+    /**
      * Get the assigned department IDs for this user.
      * Admin gets all department IDs.
      * Non-admins get their primary department and any departments linked via employee_department pivot.

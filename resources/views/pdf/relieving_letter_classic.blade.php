@@ -223,8 +223,8 @@
                 <td class="signature-box" style="text-align: left;">
                     <div style="font-size: 11px;">For <strong>{{ $company->name ?? 'The Management' }}</strong></div>
                     <div class="signature-line" style="margin-left: 0;"></div>
-                    <div class="signatory-name">Authorized Signatory</div>
-                    <div class="signatory-title">Human Resources &amp; Personnel Operations</div>
+                    <div class="signatory-name">{{ $signatoryName ?? 'Authorized Signatory' }}</div>
+                    <div class="signatory-title">{{ $signatoryTitle ?? 'Human Resources & Personnel Operations' }}</div>
                 </td>
                 <td style="text-align: center; vertical-align: middle;">
                     <div class="seal-box">Official Seal</div>

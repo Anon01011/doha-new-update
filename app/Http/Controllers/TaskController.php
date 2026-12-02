@@ -513,9 +513,29 @@ class TaskController extends Controller
         return back()->with('success', 'Task rejected.');
     }
 
+    private function authorizeTaskModification(Task $task): void
+    {
+        $user = Auth::user();
+        if ($user->isAdmin()) {
+            return;
+        }
+
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $isAssigneeOrCreator = (int) $task->created_by === (int) $user->id
+            || ($empId && $task->assignments()->where('employee_id', $empId)->exists());
+
+        $hasBranchAccess = $user->canAccessCompany($task->branch_id)
+            && ($user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('edit-tasks'));
+
+        if (!$isAssigneeOrCreator && !$hasBranchAccess) {
+            abort(403, 'Unauthorized access to modify this task.');
+        }
+    }
+
     public function blockTask(Request $request, Task $task)
     {
-        $request->validate(['blocked_reason' => 'required|string']);
+        $this->authorizeTaskModification($task);
+        $request->validate(['blocked_reason' => 'required|string|max:1000']);
         $task->update([
             'is_blocked' => true,
             'blocked_reason' => $request->blocked_reason
@@ -526,6 +546,7 @@ class TaskController extends Controller
 
     public function unblockTask(Task $task)
     {
+        $this->authorizeTaskModification($task);
         $task->update([
             'is_blocked' => false,
             'blocked_reason' => null
@@ -579,6 +600,7 @@ class TaskController extends Controller
 
     public function addChecklistItem(Request $request, Task $task)
     {
+        $this->authorizeTaskModification($task);
         $request->validate(['item_text' => 'required|string|max:255']);
         $task->checklists()->create(['item_text' => $request->item_text]);
         return back()->with('success', 'Checklist item added.');
@@ -586,6 +608,12 @@ class TaskController extends Controller
 
     public function toggleChecklistItem(Request $request, \App\Models\TaskChecklist $item)
     {
+        $item->loadMissing('task');
+        if ($item->task) {
+            $this->authorizeTaskModification($item->task);
+        } elseif (!Auth::user()->isAdmin()) {
+            abort(403, 'Unauthorized access.');
+        }
         $item->update(['is_completed' => !$item->is_completed]);
         return back()->with('success', 'Checklist item updated.');
     }

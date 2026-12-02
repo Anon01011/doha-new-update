@@ -14,22 +14,32 @@ class StoreTaskRequest extends FormRequest
     public function authorize(): bool
     {
         $user = Auth::user();
-        $projectId = $this->input('project_id');
-        $isEmp = $user && ($user->isEmployee() || $user->role === 'employee');
+        if (!$user) {
+            return false;
+        }
 
-        $isProjectLead = false;
-        if ($projectId && $isEmp && $user->employee_id) {
-            $isProjectLead = \App\Models\ProjectMember::where('project_id', $projectId)
-                ->where('employee_id', $user->employee_id)
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        $projectId = $this->input('project_id');
+        if ($user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('create-tasks')) {
+            $branchId = $this->input('branch_id');
+            if ($branchId && !$user->canAccessCompany($branchId)) {
+                return false;
+            }
+            return true;
+        }
+
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        if ($projectId && $empId) {
+            return \App\Models\ProjectMember::where('project_id', $projectId)
+                ->where('employee_id', $empId)
                 ->where('role', 'lead')
                 ->exists();
         }
 
-        if ($isEmp && !$isProjectLead) {
-            return false;
-        }
-
-        return true;
+        return false;
     }
 
     /**

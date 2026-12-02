@@ -98,9 +98,10 @@ class EmployeeDocumentController extends Controller
                 ->first();
         }
 
-        // Store new file
+        // Store new file (strip commas & path chars so multi-path splitting in StoredFileAccessService stays intact)
         $file = $request->file('file');
-        $fileName = time() . '_' . $file->getClientOriginalName();
+        $cleanName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string) $file->getClientOriginalName());
+        $fileName = time() . '_' . ($cleanName ?: 'document');
         $filePath = $file->storeAs('employee_documents/' . $employee->id, $fileName, 'public');
 
         try {

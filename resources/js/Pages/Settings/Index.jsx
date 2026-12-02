@@ -318,15 +318,15 @@ export default function Index({ mailSettings, systemSettings }) {
                         <p className="text-sm text-gray-400 max-w-md">Check our documentation or view system logs to troubleshoot any issues with your settings.</p>
                     </div>
                     <div className="flex flex-wrap gap-3">
-                        <button
-                            onClick={() => window.open('/storage/logs/laravel.log', '_blank')}
+                        <Link
+                            href={route('audit-logs.index')}
                             className="px-5 py-2.5 bg-white/10 hover:bg-white/20 backdrop-blur-md text-white text-sm font-normal rounded-lg transition-all border border-white/10 flex items-center gap-2"
                         >
                             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                             </svg>
-                            View Logs
-                        </button>
+                            View Audit Logs
+                        </Link>
                         <Link
                             href={route('settings.system')}
                             className="px-5 py-2.5 bg-primary hover:bg-blue-500 text-white text-sm font-normal rounded-lg transition-all shadow-lg shadow-blue-900/20 flex items-center gap-2"

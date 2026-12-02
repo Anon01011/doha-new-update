@@ -317,18 +317,15 @@ class Employee extends Model
     }
 
     /**
-     * Resolve an employee from either its slug or its primary key.
-     *
-     * The lookup conditions are grouped inside a nested where so the whole
-     * resolution bypasses the BelongsToCompany tenant scope, allowing authorized
-     * users (e.g. a reporting manager from another branch) to access cross-branch
-     * employees. The controller performs authorization after resolution.
+     * Resolve an employee from either its slug or its primary key within the
+     * active BelongsToCompany tenant scope (which includes assigned branches,
+     * cross-branch reporting subordinates, and the user's own record).
      */
     public function resolveRouteBinding($value, $field = null)
     {
         $value = (string) $value;
 
-        $employee = $this->withoutGlobalScope('company')->where(function ($query) use ($value) {
+        $employee = $this->where(function ($query) use ($value) {
             $query->where('slug', $value);
 
             if (ctype_digit($value)) {

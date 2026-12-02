@@ -6,6 +6,7 @@ use App\Models\SalaryPosting;
 use App\Models\Employee;
 use App\Models\Setting;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
@@ -377,6 +378,14 @@ class SalaryPostingController extends Controller
             abort(403, 'Unauthorized. You do not have permission to manage payroll.');
         }
 
+        if (!$user->isAdmin() && !$user->canAccessCompany($salaryPosting->employee?->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        if ($salaryPosting->status === 'approved') {
+            return redirect()->back()->with('error', 'Approved salary postings cannot be modified.');
+        }
+
         $validated = $request->validate([
             // SECURITY (HIGH-05): tenant constrained - see employeeExistsRule().
             'employee_id' => ['required', $this->employeeExistsRule($user)],
@@ -444,6 +453,14 @@ class SalaryPostingController extends Controller
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->hasPermission('manage-payroll')) {
             abort(403, 'Unauthorized. You do not have permission to manage payroll.');
+        }
+
+        if (!$user->isAdmin() && !$user->canAccessCompany($salaryPosting->employee?->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        if ($salaryPosting->status === 'approved') {
+            return redirect()->back()->with('error', 'Approved salary postings cannot be deleted.');
         }
 
         $salaryPosting->delete();
@@ -532,7 +549,8 @@ class SalaryPostingController extends Controller
                 'appSettings' => $appSettings,
                 'overtimeDetails' => $overtimeDetails,
             ]);
-            return $pdf->download('Salary_Slip_' . str_replace(' ', '_', $salaryPosting->employee->name) . '_' . $month . '_' . $year . '.pdf');
+            $safeEmpName = preg_replace('/[\/\\\\\x00-\x1F]+/', '_', (string) ($salaryPosting->employee?->name ?? 'Employee'));
+            return $pdf->download('Salary_Slip_' . str_replace(' ', '_', $safeEmpName) . '_' . $month . '_' . $year . '.pdf');
         }
 
         return inertia('Salary/Slip', [
@@ -548,6 +566,14 @@ class SalaryPostingController extends Controller
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('approve-salary-postings')) {
             abort(403, 'Unauthorized.');
+        }
+
+        if (!$user->isAdmin() && !$user->canAccessCompany($salaryPosting->employee?->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        if ($salaryPosting->status === 'approved') {
+            return redirect()->back()->with('error', 'Approved salary postings cannot be rejected.');
         }
 
         $salaryPosting->update([
@@ -567,20 +593,57 @@ class SalaryPostingController extends Controller
             abort(403, 'Unauthorized. Only authorized users can approve salary postings.');
         }
 
-        if (!$user->isAdmin() && $user->employee_id && $salaryPosting->employee->company_id != $user->employee->company_id) {
+        $salaryPosting->loadMissing('employee');
+        if (!$user->isAdmin() && !$user->canAccessCompany($salaryPosting->employee?->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
-        $salaryPosting->update([
-            'status' => 'approved',
-            'approved_by' => auth()->id(),
-            'approved_at' => now(),
-        ]);
+        if (!$user->isAdmin() && $user->employee_id && (int) $salaryPosting->employee_id === (int) $user->employee_id) {
+            abort(403, 'Unauthorized. You cannot approve your own salary posting.');
+        }
 
+        $approvedNow = DB::transaction(function () use ($salaryPosting, $user) {
+            $locked = SalaryPosting::whereKey($salaryPosting->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status === 'approved') {
+                return false;
+            }
+
+            $locked->update([
+                'status' => 'approved',
+                'approved_by' => $user->id,
+                'approved_at' => now(),
+            ]);
+
+            $this->markRepaymentsAsPaid($locked);
+
+            if (class_exists(\App\Models\ExpenseClaim::class)) {
+                $monthEnd = \Carbon\Carbon::create($locked->year, $locked->month, 1)->endOfMonth();
+                \App\Models\ExpenseClaim::where('employee_id', $locked->employee_id)
+                    ->where('status', 'finance_approved')
+                    ->where('reimbursement_method', 'payroll')
+                    ->where('reimbursement_status', 'pending')
+                    ->where('expense_date', '<=', $monthEnd->toDateString())
+                    ->update([
+                        'reimbursement_status' => 'included_in_payroll',
+                        'salary_posting_id' => $locked->id,
+                        'paid_at' => now(),
+                        'paid_by' => $user->id,
+                        'payment_reference' => "Payroll " . date('F Y', mktime(0, 0, 0, $locked->month, 1, $locked->year)) . " (Slip #{$locked->id})",
+                        'is_locked' => true,
+                    ]);
+            }
+
+            return true;
+        });
+
+        if (!$approvedNow) {
+            return redirect()->back()->with('error', 'This salary posting has already been approved.');
+        }
+
+        $salaryPosting->refresh();
         $this->notifyEmployee($salaryPosting->employee_id, new \App\Notifications\SalaryGenerated($salaryPosting));
 
         // Notify Management Stakeholders (Admins, HR, Managers)
-        $salaryPosting->loadMissing('employee');
         \App\Services\NotificationService::notifyManagementStakeholders(
             new \App\Notifications\GenericHrNotification(
                 'Salary Posting Approved',
@@ -588,29 +651,10 @@ class SalaryPostingController extends Controller
                 route('salary-postings.show', $salaryPosting),
                 'salary_approved'
             ),
-            $salaryPosting->company_id,
+            $salaryPosting->employee?->company_id,
             $salaryPosting->employee?->department_id,
             $user->id
         );
-        $this->markRepaymentsAsPaid($salaryPosting);
-
-        // Mark pending payroll expense claims as reimbursed via this salary posting
-        if (class_exists(\App\Models\ExpenseClaim::class)) {
-            $monthEnd = \Carbon\Carbon::create($salaryPosting->year, $salaryPosting->month, 1)->endOfMonth();
-            \App\Models\ExpenseClaim::where('employee_id', $salaryPosting->employee_id)
-                ->where('status', 'finance_approved')
-                ->where('reimbursement_method', 'payroll')
-                ->where('reimbursement_status', 'pending')
-                ->where('expense_date', '<=', $monthEnd->toDateString())
-                ->update([
-                    'reimbursement_status' => 'included_in_payroll',
-                    'salary_posting_id' => $salaryPosting->id,
-                    'paid_at' => now(),
-                    'paid_by' => auth()->id(),
-                    'payment_reference' => "Payroll " . date('F Y', mktime(0, 0, 0, $salaryPosting->month, 1, $salaryPosting->year)) . " (Slip #{$salaryPosting->id})",
-                    'is_locked' => true,
-                ]);
-        }
 
         return redirect()->back()->with('success', 'Salary posting approved successfully!');
     }
@@ -742,25 +786,43 @@ class SalaryPostingController extends Controller
         $ids = $request->ids;
         $action = $request->action;
 
+        if (in_array($action, ['approve', 'reject'], true)) {
+            if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('approve-salary-postings')) {
+                abort(403, 'Unauthorized. You do not have permission to approve or reject salary postings.');
+            }
+        }
+
         if ($action === 'approve') {
             $count = 0;
-            foreach ($ids as $id) {
-                $posting = SalaryPosting::find($id);
-                if ($posting && $posting->status === 'draft') {
+            $firstCompanyId = null;
+            DB::transaction(function () use ($ids, $user, &$count, &$firstCompanyId) {
+                foreach ($ids as $id) {
+                    $posting = SalaryPosting::with('employee')->whereKey($id)->lockForUpdate()->first();
+                    if (!$posting || $posting->status !== 'draft') {
+                        continue;
+                    }
+                    if (!$user->isAdmin() && !$user->canAccessCompany($posting->employee?->company_id)) {
+                        continue;
+                    }
+                    if (!$user->isAdmin() && $user->employee_id && (int) $posting->employee_id === (int) $user->employee_id) {
+                        continue;
+                    }
                     $posting->update([
                         'status' => 'approved',
-                        'approved_by' => auth()->id(),
+                        'approved_by' => $user->id,
                         'approved_at' => now(),
                     ]);
                     $this->markRepaymentsAsPaid($posting);
                     $this->notifyEmployee($posting->employee_id, new \App\Notifications\SalaryGenerated($posting));
+                    if ($firstCompanyId === null) {
+                        $firstCompanyId = $posting->employee?->company_id;
+                    }
                     $count++;
                 }
-            }
+            });
 
             // Notify Management Stakeholders (Admins, HR, Managers)
-            if ($count > 0 && !empty($ids)) {
-                $firstPosting = SalaryPosting::find($ids[0]);
+            if ($count > 0) {
                 \App\Services\NotificationService::notifyManagementStakeholders(
                     new \App\Notifications\GenericHrNotification(
                         'Salary Postings Approved',
@@ -768,7 +830,7 @@ class SalaryPostingController extends Controller
                         route('salary-postings.index'),
                         'salary_approved'
                     ),
-                    $firstPosting?->company_id,
+                    $firstCompanyId,
                     null,
                     $user->id
                 );
@@ -781,8 +843,10 @@ class SalaryPostingController extends Controller
                 ->update(['status' => 'rejected']);
             return redirect()->back()->with('success', 'Selected salary postings rejected.');
         } elseif ($action === 'delete') {
-            SalaryPosting::whereIn('id', $ids)->delete();
-            return redirect()->back()->with('success', count($ids) . ' salary postings deleted successfully!');
+            $deleted = SalaryPosting::whereIn('id', $ids)
+                ->where('status', '!=', 'approved')
+                ->delete();
+            return redirect()->back()->with('success', $deleted . ' draft/rejected salary postings deleted successfully!');
         }
     }
     public function bulkGenerate(Request $request)

@@ -22,6 +22,7 @@ class TrainingAssignmentController extends Controller
         $trainingId = $request->query('training_id');
         $status     = $request->query('status');
         $user       = auth()->user();
+        $canManage  = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-trainings') || $user->hasPermission('view-trainings');
 
         // Admin sees all assignments without any company scope
         if ($user->isAdmin()) {
@@ -39,12 +40,17 @@ class TrainingAssignmentController extends Controller
             $query->where('status', $status);
         }
 
-        // Non-admin: scope by their own company
-        if (!$user->isAdmin() && $user->employee_id) {
-            $companyId = $user->company_id
-                ?? \Illuminate\Support\Facades\DB::table('employees')->where('id', $user->employee_id)->value('company_id');
-            if ($companyId) {
-                $query->where('company_id', $companyId);
+        if (!$user->isAdmin()) {
+            if (!$canManage) {
+                $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+                $query->where('employee_id', $empId ?: -1);
+            } else {
+                $assignedIds = $user->getAssignedCompanyIds();
+                if ($assignedIds->isNotEmpty()) {
+                    $query->whereIn('company_id', $assignedIds);
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
             }
         }
 
@@ -62,10 +68,17 @@ class TrainingAssignmentController extends Controller
     public function create(Request $request)
     {
         $user = auth()->user();
-        $companyId = null;
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized access.');
+        }
 
-        if (!$user->isAdmin() && $user->employee_id) {
-            $companyId = $user->employee->company_id;
+        $companyId = null;
+        $assignedIds = $user->getAssignedCompanyIds();
+
+        if (!$user->isAdmin()) {
+            if ($assignedIds->isEmpty()) {
+                abort(403, 'Unauthorized. No branch assigned.');
+            }
         } elseif ($user->isAdmin() && $request->has('company_id')) {
             $companyId = $request->input('company_id');
         }
@@ -76,6 +89,9 @@ class TrainingAssignmentController extends Controller
         if ($companyId) {
             $trainingsQuery->where('company_id', $companyId);
             $employeesQuery->where('company_id', $companyId);
+        } elseif (!$user->isAdmin()) {
+            $trainingsQuery->whereIn('company_id', $assignedIds);
+            $employeesQuery->whereIn('company_id', $assignedIds);
         }
 
         $trainings = $trainingsQuery->get(['id', 'title']);
@@ -93,6 +109,11 @@ class TrainingAssignmentController extends Controller
 
     public function store(Request $request)
     {
+        $user = auth()->user();
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized access.');
+        }
+
         $validated = $request->validate([
             'training_id' => 'required|exists:trainings,id',
             'employee_ids' => 'required|array|min:1',
@@ -103,9 +124,19 @@ class TrainingAssignmentController extends Controller
         $training = Training::findOrFail($validated['training_id']);
         $companyId = $training->company_id;
 
-        $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && $companyId != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($companyId)) {
             abort(403, 'Unauthorized access to this training.');
+        }
+
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $foreignCount = Employee::withoutGlobalScope('company')
+                ->whereIn('id', $validated['employee_ids'])
+                ->whereNotIn('company_id', $assignedIds)
+                ->count();
+            if ($foreignCount > 0) {
+                abort(403, 'Unauthorized. Cannot assign employees from another branch.');
+            }
         }
 
         // Check max participants
@@ -230,7 +261,10 @@ class TrainingAssignmentController extends Controller
     public function updateStatus(Request $request, TrainingAssignment $assignment)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && $assignment->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized access.');
+        }
+        if (!$user->isAdmin() && !$user->canAccessCompany($assignment->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -301,9 +335,14 @@ class TrainingAssignmentController extends Controller
     public function updateProgress(Request $request, TrainingAssignment $assignment)
     {
         $user = auth()->user();
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-trainings');
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
 
-        // Ensure user owns this assignment
-        if ($user->isEmployee() && $assignment->employee_id !== $user->employee_id) {
+        // Non-managers may only update their own assignment progress
+        if (!$canManage && (!$userEmpId || (int) $assignment->employee_id !== (int) $userEmpId)) {
+            abort(403, 'Unauthorized access.');
+        }
+        if ($canManage && !$user->isAdmin() && !$user->canAccessCompany($assignment->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -323,20 +362,12 @@ class TrainingAssignmentController extends Controller
             $data['status'] = 'in_progress';
         }
 
-        if ($validated['progress_percentage'] == 100 && $assignment->status !== 'completed') {
-            $data['status'] = 'completed';
-            $data['completion_date'] = now()->toDateString();
-        }
-
         if (isset($validated['materials_viewed'])) {
             $data['materials_viewed'] = $validated['materials_viewed'];
         }
 
-        if (isset($validated['quiz_scores'])) {
-            $data['quiz_scores'] = $validated['quiz_scores'];
-        }
-
         $assignment->update($data);
+        $assignment->recalculateProgress();
 
         return response()->json(['success' => true, 'message' => 'Progress updated successfully']);
     }
@@ -344,7 +375,10 @@ class TrainingAssignmentController extends Controller
     public function destroy(TrainingAssignment $assignment)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && $assignment->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized access.');
+        }
+        if (!$user->isAdmin() && !$user->canAccessCompany($assignment->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 

@@ -69,14 +69,31 @@ class Training extends Model
     }
 
     /**
-     * Resolve route binding without the BelongsToCompany global scope so that
-     * authorized trainees across branches can access assigned training.
-     * The controller performs authorization after resolution.
+     * Resolve training within the active BelongsToCompany scope, or if the
+     * authenticated user is explicitly assigned to the training.
      */
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where($field ?? $this->getRouteKeyName(), $value)
-            ->firstOrFail();
+        $column = $field ?? $this->getRouteKeyName();
+        $scoped = $this->where($column, $value)->first();
+        if ($scoped) {
+            return $scoped;
+        }
+
+        $user = \Illuminate\Support\Facades\Auth::user();
+        if ($user) {
+            $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+            if ($empId) {
+                $assignedTraining = $this->withoutGlobalScope('company')
+                    ->where($column, $value)
+                    ->whereHas('assignments', fn($a) => $a->withoutGlobalScope('company')->where('employee_id', $empId))
+                    ->first();
+                if ($assignedTraining) {
+                    return $assignedTraining;
+                }
+            }
+        }
+
+        abort(404);
     }
 }

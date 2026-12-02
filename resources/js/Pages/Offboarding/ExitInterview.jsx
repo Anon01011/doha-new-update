@@ -78,8 +78,8 @@ function StarRating({ value, onChange, disabled = false }) {
     );
 }
 
-export default function ExitInterview({ offboarding, exitInterview = null }) {
-    const isCompleted = offboarding.status === 'completed' || (exitInterview && exitInterview.conducted_at);
+export default function ExitInterview({ offboarding, exitInterview = null, isManagementUser = false }) {
+    const isCompleted = ['completed', 'cancelled'].includes(offboarding.status);
 
     const { data, setData, post, processing, errors } = useForm({
         reason_for_leaving: exitInterview?.reason_for_leaving || '',
@@ -262,47 +262,49 @@ export default function ExitInterview({ offboarding, exitInterview = null }) {
                                 </div>
                             </div>
 
-                            {/* Retention & Rehire Assessment Card */}
-                            <div className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 sm:p-6 space-y-4">
-                                <div className="border-b border-slate-100 pb-3">
-                                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                                        <FiShield className="text-emerald-500 w-4 h-4" /> Rehire Eligibility
-                                    </h2>
-                                    <p className="text-xs text-slate-500 mt-0.5">
-                                        HR & Management assessment for future re-employment
-                                    </p>
-                                </div>
+                            {/* Retention & Rehire Assessment Card (Management / HR Only) */}
+                            {isManagementUser && (
+                                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 sm:p-6 space-y-4">
+                                    <div className="border-b border-slate-100 pb-3">
+                                        <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                            <FiShield className="text-emerald-500 w-4 h-4" /> Rehire Eligibility
+                                        </h2>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            HR &amp; Management assessment for future re-employment
+                                        </p>
+                                    </div>
 
-                                <div className="p-4 rounded-xl border border-slate-100 bg-slate-50/60 space-y-2.5">
-                                    <p className="text-xs font-semibold text-slate-800">
-                                        Is this employee eligible for rehire in future openings?
-                                    </p>
-                                    <div className="flex items-center gap-3 pt-1">
-                                        <button
-                                            type="button"
-                                            disabled={isCompleted}
-                                            onClick={() => setData('rehire_eligible', true)}
-                                            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${data.rehire_eligible === true
-                                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                                                }`}
-                                        >
-                                            <FiCheckCircle className="w-4 h-4" /> Eligible for Rehire
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={isCompleted}
-                                            onClick={() => setData('rehire_eligible', false)}
-                                            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${data.rehire_eligible === false
-                                                    ? 'bg-rose-600 text-white shadow-xs'
-                                                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                                                }`}
-                                        >
-                                            <FiAlertCircle className="w-4 h-4" /> Not Eligible
-                                        </button>
+                                    <div className="p-4 rounded-xl border border-slate-100 bg-slate-50/60 space-y-2.5">
+                                        <p className="text-xs font-semibold text-slate-800">
+                                            Is this employee eligible for rehire in future openings?
+                                        </p>
+                                        <div className="flex items-center gap-3 pt-1">
+                                            <button
+                                                type="button"
+                                                disabled={isCompleted}
+                                                onClick={() => setData('rehire_eligible', true)}
+                                                className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${data.rehire_eligible === true
+                                                        ? 'bg-emerald-600 text-white shadow-xs'
+                                                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                                                    }`}
+                                            >
+                                                <FiCheckCircle className="w-4 h-4" /> Eligible for Rehire
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={isCompleted}
+                                                onClick={() => setData('rehire_eligible', false)}
+                                                className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${data.rehire_eligible === false
+                                                        ? 'bg-rose-600 text-white shadow-xs'
+                                                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                                                    }`}
+                                            >
+                                                <FiAlertCircle className="w-4 h-4" /> Not Eligible
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
+                            )}
                         </div>
 
                         {/* Right Column (7 cols): Qualitative Exit Feedback & HR Notes */}
@@ -363,19 +365,21 @@ export default function ExitInterview({ offboarding, exitInterview = null }) {
                                         />
                                     </div>
 
-                                    <div className="pt-2 border-t border-slate-100">
-                                        <label className="block font-bold text-slate-800 mb-1.5">
-                                            Confidential HR / Internal Notes & Remarks
-                                        </label>
-                                        <textarea
-                                            rows={3}
-                                            value={data.additional_comments}
-                                            onChange={(e) => setData('additional_comments', e.target.value)}
-                                            placeholder="Internal remarks for HR records, handover observations, retention notes..."
-                                            disabled={isCompleted}
-                                            className="w-full text-xs border border-slate-200 rounded-xl p-3 bg-slate-50 focus:bg-white focus:ring-1 focus:ring-rose-400 focus:border-rose-400 transition-all outline-none"
-                                        />
-                                    </div>
+                                    {isManagementUser && (
+                                        <div className="pt-2 border-t border-slate-100">
+                                            <label className="block font-bold text-slate-800 mb-1.5">
+                                                Confidential HR / Internal Notes &amp; Remarks
+                                            </label>
+                                            <textarea
+                                                rows={3}
+                                                value={data.additional_comments}
+                                                onChange={(e) => setData('additional_comments', e.target.value)}
+                                                placeholder="Internal remarks for HR records, handover observations, retention notes..."
+                                                disabled={isCompleted}
+                                                className="w-full text-xs border border-slate-200 rounded-xl p-3 bg-slate-50 focus:bg-white focus:ring-1 focus:ring-rose-400 focus:border-rose-400 transition-all outline-none"
+                                            />
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                         </div>

@@ -76,13 +76,13 @@ class LeaveTypeController extends Controller
         ]);
 
         if (!$user->isAdmin()) {
-            $companyId = $user->company_id;
-            if (!$companyId && $user->employee_id && $user->employee) {
-                $companyId = $user->employee->company_id;
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isEmpty()) {
+                abort(403, 'Unauthorized. No assigned branch.');
             }
-
-            if ($companyId) {
-                $validated['company_id'] = $companyId;
+            $requestedCompanyId = isset($validated['company_id']) ? (int) $validated['company_id'] : null;
+            if (!$requestedCompanyId || !$assignedIds->contains($requestedCompanyId)) {
+                $validated['company_id'] = $assignedIds->first();
             }
         }
 
@@ -93,19 +93,16 @@ class LeaveTypeController extends Controller
     public function show(LeaveType $leaveType)
     {
         $user = auth()->user();
-
-        // Multi-tenancy check
-        $companyId = $user->company_id;
-        if (!$companyId && $user->employee_id && $user->employee) {
-            $companyId = $user->employee->company_id;
+        if (!$user->can('manage-leave-types') && !$user->hasPermission('manage-leave-types')) {
+            abort(403, 'Unauthorized. You do not have permission to view leave types.');
         }
 
-        if (!$user->isAdmin() && $companyId) {
-            if ($leaveType->company_id != $companyId) {
-                abort(403, 'Unauthorized access to leave type of another branch.');
-            }
+        // Multi-tenancy check: non-admins may only view their assigned branches (or global defaults)
+        if (!$user->isAdmin() && $leaveType->company_id && !$user->canAccessCompany($leaveType->company_id)) {
+            abort(403, 'Unauthorized access to leave type of another branch.');
         }
 
+        $companyId = $user->getAssignedCompanyIds()->first();
         $enableAttachment = (bool) Setting::get('enable_leave_attachment', false, $companyId);
 
         return Inertia::render('LeaveType/Show', [
@@ -121,19 +118,12 @@ class LeaveTypeController extends Controller
             abort(403, 'Unauthorized. You do not have permission to edit leave types.');
         }
 
-        // Multi-tenancy check
-        $companyId = $user->company_id;
-        if (!$companyId && $user->employee_id && $user->employee) {
-            $companyId = $user->employee->company_id;
+        // Non-admins can only edit leave types belonging strictly to their assigned branch
+        if (!$user->isAdmin() && !$user->canAccessCompany($leaveType->company_id)) {
+            abort(403, 'Unauthorized access to leave type of another branch.');
         }
 
-        if (!$user->isAdmin() && $companyId) {
-            if ($leaveType->company_id != $companyId) {
-                abort(403, 'Unauthorized access to leave type of another branch.');
-            }
-        }
-
-        $companyId = $user->company_id ?: ($user->employee_id && $user->employee ? $user->employee->company_id : null);
+        $companyId = $user->getAssignedCompanyIds()->first();
         $enableAttachment = (bool) Setting::get('enable_leave_attachment', false, $companyId);
         $defaultNoticeDays = (int) Setting::get('minimum_notice_period', 0, $companyId);
 
@@ -151,16 +141,8 @@ class LeaveTypeController extends Controller
             abort(403, 'Unauthorized. You do not have permission to update leave types.');
         }
 
-        // Multi-tenancy check
-        $companyId = $user->company_id;
-        if (!$companyId && $user->employee_id && $user->employee) {
-            $companyId = $user->employee->company_id;
-        }
-
-        if (!$user->isAdmin() && $companyId) {
-            if ($leaveType->company_id != $companyId) {
-                abort(403, 'Unauthorized access to leave type of another branch.');
-            }
+        if (!$user->isAdmin() && !$user->canAccessCompany($leaveType->company_id)) {
+            abort(403, 'Unauthorized access to leave type of another branch.');
         }
 
         $validated = $request->validate([
@@ -179,13 +161,10 @@ class LeaveTypeController extends Controller
         ]);
 
         if (!$user->isAdmin()) {
-            $companyId = $user->company_id;
-            if (!$companyId && $user->employee_id && $user->employee) {
-                $companyId = $user->employee->company_id;
-            }
-
-            if ($companyId) {
-                $validated['company_id'] = $companyId;
+            $assignedIds = $user->getAssignedCompanyIds();
+            $requestedCompanyId = isset($validated['company_id']) ? (int) $validated['company_id'] : null;
+            if (!$requestedCompanyId || !$assignedIds->contains($requestedCompanyId)) {
+                $validated['company_id'] = $leaveType->company_id;
             }
         }
 
@@ -201,16 +180,8 @@ class LeaveTypeController extends Controller
             abort(403, 'Unauthorized. You do not have permission to delete leave types.');
         }
 
-        // Multi-tenancy check
-        $companyId = $user->company_id;
-        if (!$companyId && $user->employee_id && $user->employee) {
-            $companyId = $user->employee->company_id;
-        }
-
-        if (!$user->isAdmin() && $companyId) {
-            if ($leaveType->company_id != $companyId) {
-                abort(403, 'Unauthorized access to leave type of another branch.');
-            }
+        if (!$user->isAdmin() && !$user->canAccessCompany($leaveType->company_id)) {
+            abort(403, 'Unauthorized access to leave type of another branch.');
         }
 
         $leaveType->delete();

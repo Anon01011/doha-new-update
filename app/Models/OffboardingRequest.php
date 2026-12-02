@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class OffboardingRequest extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasFactory, SoftDeletes, \App\Traits\BelongsToEmployeeBranch;
 
     protected $fillable = [
         'request_number',
@@ -197,8 +197,19 @@ class OffboardingRequest extends Model
     }
 
     /**
-     * Generate a default checklist of offboarding tasks.
-     * Called after a request is approved.
+     * Query departmental clearance checklist tasks (excluding post-clearance exit interview & F&F milestones).
+     */
+    public function clearanceTasks(): HasMany
+    {
+        return $this->hasMany(OffboardingTask::class)
+            ->whereNotIn('task_type', ['exit_interview', 'salary_settlement'])
+            ->orderBy('sort_order');
+    }
+
+    /**
+     * Generate a default checklist of departmental offboarding clearance tasks.
+     * Called after HR/Management approves the separation request.
+     * Exit Interview and Final Settlement are sequential post-clearance milestones.
      */
     public function generateDefaultTasks(): void
     {
@@ -207,21 +218,17 @@ class OffboardingRequest extends Model
             ['assigned_role' => 'manager',  'task_type' => 'knowledge_transfer',  'task_title' => 'Document Open Tasks & Client Handovers',   'sort_order' => 2],
             ['assigned_role' => 'hr',       'task_type' => 'document_collection', 'task_title' => 'Collect Resignation Letter / Documents',   'sort_order' => 3],
             ['assigned_role' => 'hr',       'task_type' => 'clearance',           'task_title' => 'Validate Final Attendance & Leave Balance', 'sort_order' => 4],
-            ['assigned_role' => 'hr',       'task_type' => 'exit_interview',      'task_title' => 'Conduct Exit Interview',                   'sort_order' => 5],
-            ['assigned_role' => 'it',       'task_type' => 'asset_return',        'task_title' => 'Collect Laptop / Company Device',          'sort_order' => 6],
-            ['assigned_role' => 'it',       'task_type' => 'access_revocation',   'task_title' => 'Revoke Email & Application Access',        'sort_order' => 7],
-            ['assigned_role' => 'it',       'task_type' => 'access_revocation',   'task_title' => 'Disable VPN & System Accounts',            'sort_order' => 8],
-            ['assigned_role' => 'admin',    'task_type' => 'asset_return',        'task_title' => 'Collect ID Card & Access Card',            'sort_order' => 9],
-            ['assigned_role' => 'admin',    'task_type' => 'asset_return',        'task_title' => 'Collect Keys, Tools & Other Assets',       'sort_order' => 10],
-            ['assigned_role' => 'admin',    'task_type' => 'clearance',           'task_title' => 'Administration Clearance Sign-off',        'sort_order' => 11],
-            ['assigned_role' => 'finance',  'task_type' => 'clearance',           'task_title' => 'Verify No Pending Dues / Advances',        'sort_order' => 12],
-            ['assigned_role' => 'finance',  'task_type' => 'clearance',           'task_title' => 'Finance Department Clearance Sign-off',    'sort_order' => 13],
-            ['assigned_role' => 'payroll',  'task_type' => 'salary_settlement',   'task_title' => 'Calculate & Process Final Settlement',     'sort_order' => 14],
-            ['assigned_role' => 'payroll',  'task_type' => 'document_collection', 'task_title' => 'Generate Final Payslip & Relieving Letter', 'sort_order' => 15],
-            ['assigned_role' => 'security', 'task_type' => 'access_revocation',   'task_title' => 'Revoke Physical / Building Access',        'sort_order' => 16],
+            ['assigned_role' => 'it',       'task_type' => 'asset_return',        'task_title' => 'Collect Laptop / Company Device',          'sort_order' => 5],
+            ['assigned_role' => 'it',       'task_type' => 'access_revocation',   'task_title' => 'Revoke Email & Application Access',        'sort_order' => 6],
+            ['assigned_role' => 'it',       'task_type' => 'access_revocation',   'task_title' => 'Disable VPN & System Accounts',            'sort_order' => 7],
+            ['assigned_role' => 'admin',    'task_type' => 'asset_return',        'task_title' => 'Collect ID Card & Access Card',            'sort_order' => 8],
+            ['assigned_role' => 'admin',    'task_type' => 'asset_return',        'task_title' => 'Collect Keys, Tools & Other Assets',       'sort_order' => 9],
+            ['assigned_role' => 'admin',    'task_type' => 'clearance',           'task_title' => 'Administration Clearance Sign-off',        'sort_order' => 10],
+            ['assigned_role' => 'finance',  'task_type' => 'clearance',           'task_title' => 'Verify No Pending Dues / Advances',        'sort_order' => 11],
+            ['assigned_role' => 'finance',  'task_type' => 'clearance',           'task_title' => 'Finance Department Clearance Sign-off',    'sort_order' => 12],
+            ['assigned_role' => 'security', 'task_type' => 'access_revocation',   'task_title' => 'Revoke Physical / Building Access',        'sort_order' => 13],
         ];
 
-        $now = now();
         $lwd = $this->proposed_last_working_day;
 
         foreach ($defaults as $task) {

@@ -13,6 +13,7 @@ use App\Notifications\LoanInstallmentPaidAdmin;
 use App\Notifications\LoanStatusUpdated;
 use App\Services\WhatsAppService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
@@ -275,13 +276,18 @@ class LoanController extends Controller
     public function destroy(Loan $loan)
     {
         $user = auth()->user();
-        if ($user->role === 'employee') {
-            if ($loan->employee_id != $user->employee_id) {
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-loans') || $user->hasPermission('delete-loans');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+
+        if (!$canManage) {
+            if (!$empId || (int) $loan->employee_id !== (int) $empId) {
                 abort(403, 'Unauthorized access.');
             }
             if ($loan->status !== 'pending') {
                 abort(403, 'You cannot delete a loan request that is already processed.');
             }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($loan->company_id)) {
+            abort(403, 'Unauthorized access.');
         }
 
         $loan->delete();
@@ -295,11 +301,29 @@ class LoanController extends Controller
             abort(403, 'Unauthorized. Only admin and HR (or those with permission) can approve loans.');
         }
 
-        $loan->update([
-            'status' => 'approved',
-            'approved_by' => auth()->id(),
-            'approved_at' => now(),
-        ]);
+        if (!$user->isAdmin() && !$user->canAccessCompany($loan->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+        if (!$user->isAdmin() && $user->employee_id && (int) $loan->employee_id === (int) $user->employee_id) {
+            abort(403, 'Unauthorized. You cannot approve your own loan.');
+        }
+
+        $approved = DB::transaction(function () use ($loan, $user) {
+            $locked = Loan::whereKey($loan->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== 'pending') {
+                return false;
+            }
+            $locked->update([
+                'status' => 'approved',
+                'approved_by' => $user->id,
+                'approved_at' => now(),
+            ]);
+            return true;
+        });
+
+        if (!$approved) {
+            return redirect()->back()->with('error', 'Only pending loans can be approved.');
+        }
 
         // Installments are activated ONLY after disbursement (for both manual and salary deduction)
         $this->notifyEmployee($loan->employee_id, new \App\Notifications\LoanStatusUpdated($loan, 'approved'));
@@ -314,17 +338,27 @@ class LoanController extends Controller
             abort(403, 'Unauthorized. Only admin and HR (or those with permission) can disburse loans.');
         }
 
-        if ($loan->status !== 'approved') {
-            return redirect()->back()->with('error', 'Loan must be approved before disbursement.');
+        if (!$user->isAdmin() && !$user->canAccessCompany($loan->company_id)) {
+            abort(403, 'Unauthorized access.');
         }
 
-        $loan->update([
-            'status'       => 'disbursed',
-            'disbursed_at' => now(),
-        ]);
+        $disbursed = DB::transaction(function () use ($loan) {
+            $locked = Loan::whereKey($loan->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== 'approved') {
+                return false;
+            }
+            $locked->update([
+                'status'       => 'disbursed',
+                'disbursed_at' => now(),
+            ]);
+            // Generate installments upon disbursement
+            $this->generateInstallments($locked);
+            return true;
+        });
 
-        // Generate installments upon disbursement (for both manual and salary deduction)
-        $this->generateInstallments($loan);
+        if (!$disbursed) {
+            return redirect()->back()->with('error', 'Loan must be approved (and not yet disbursed) before disbursement.');
+        }
 
         $loan->refresh();
         $employee = Employee::with('company')->find($loan->employee_id);
@@ -375,10 +409,25 @@ class LoanController extends Controller
             abort(403, 'Unauthorized. Only admin and HR (or those with permission) can reject loans.');
         }
 
-        $loan->update([
-            'status' => 'rejected',
-            'remarks' => $request->remarks ? $loan->remarks . "\nRejection Reason: " . $request->remarks : $loan->remarks,
-        ]);
+        if (!$user->isAdmin() && !$user->canAccessCompany($loan->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $rejected = DB::transaction(function () use ($loan, $request) {
+            $locked = Loan::whereKey($loan->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== 'pending') {
+                return false;
+            }
+            $locked->update([
+                'status' => 'rejected',
+                'remarks' => $request->remarks ? $locked->remarks . "\nRejection Reason: " . $request->remarks : $locked->remarks,
+            ]);
+            return true;
+        });
+
+        if (!$rejected) {
+            return redirect()->back()->with('error', 'Only pending loans can be rejected.');
+        }
 
         $this->notifyEmployee($loan->employee_id, new \App\Notifications\LoanStatusUpdated($loan, 'rejected'));
 
@@ -427,36 +476,55 @@ class LoanController extends Controller
             abort(403, 'Unauthorized. Only admin and HR (or those with permission) can mark installments as paid.');
         }
 
-        // Guard: installments can only be paid once the loan has been disbursed
+        $installment->loadMissing('loan');
         $loan = $installment->loan;
-        if ($loan->status !== 'disbursed') {
-            return back()->with('error', 'Installments cannot be marked as paid until the loan has been disbursed.');
+        if (!$loan || (!$user->isAdmin() && !$user->canAccessCompany($loan->company_id))) {
+            abort(403, 'Unauthorized access.');
         }
 
-        // Guard: installment must be pending or overdue, not already paid/skipped
-        if ($installment->status === 'paid') {
+        $outcome = DB::transaction(function () use ($installment, $loan) {
+            $lockedLoan = Loan::whereKey($loan->id)->lockForUpdate()->first();
+            $lockedInst = \App\Models\LoanInstallment::whereKey($installment->id)->lockForUpdate()->first();
+
+            if (!$lockedLoan || $lockedLoan->status !== 'disbursed') {
+                return 'not_disbursed';
+            }
+            if (!$lockedInst || $lockedInst->status === 'paid') {
+                return 'already_paid';
+            }
+
+            $isLate = now()->startOfDay()->gt(\Carbon\Carbon::parse($lockedInst->due_date));
+            $lockedInst->update([
+                'status'      => 'paid',
+                'paid_amount' => $lockedInst->amount,
+                'paid_date'   => now(),
+                'remarks'     => $isLate
+                    ? ($lockedInst->remarks ? $lockedInst->remarks . ' (Late Payment)' : 'Late Payment')
+                    : $lockedInst->remarks,
+            ]);
+
+            $allPaid = $lockedLoan->installments()->where('status', '!=', 'paid')->count() === 0;
+            if ($allPaid) {
+                $lockedLoan->update(['status' => 'completed']);
+                return 'completed';
+            }
+
+            return 'paid';
+        });
+
+        if ($outcome === 'not_disbursed') {
+            return back()->with('error', 'Installments cannot be marked as paid until the loan has been disbursed.');
+        }
+        if ($outcome === 'already_paid') {
             return back()->with('error', 'This installment has already been paid.');
         }
 
-        $isLate = now()->startOfDay()->gt(\Carbon\Carbon::parse($installment->due_date));
-        $installment->update([
-            'status'      => 'paid',
-            'paid_amount' => $installment->amount,
-            'paid_date'   => now(),
-            'remarks'     => $isLate
-                ? ($installment->remarks ? $installment->remarks . ' (Late Payment)' : 'Late Payment')
-                : $installment->remarks,
-        ]);
-
+        $allPaid = ($outcome === 'completed');
         $loan->refresh();
         $employee = Employee::with('company')->find($loan->employee_id);
         $company  = $employee?->company ?? Company::find($employee?->company_id);
 
-        // Check if all installments are paid to complete the loan
-        $allPaid = $loan->installments()->where('status', '!=', 'paid')->count() === 0;
         if ($allPaid) {
-            $loan->update(['status' => 'completed']);
-            $loan->refresh();
             $this->notifyEmployee($loan->employee_id, new LoanStatusUpdated($loan, 'completed'));
 
             if ($employee && $company) {

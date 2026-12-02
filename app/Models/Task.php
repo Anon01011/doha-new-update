@@ -85,15 +85,35 @@ class Task extends Model
     }
 
     /**
-     * Resolve route binding without the BelongsToCompany global scope so that
-     * authorized assignees or cross-branch managers can access the task.
-     * The controller performs authorization after resolution.
+     * Resolve task within the active BelongsToCompany scope, or if the
+     * authenticated user is explicitly an assignee / creator.
      */
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where($field ?? $this->getRouteKeyName(), $value)
-            ->firstOrFail();
+        $column = $field ?? $this->getRouteKeyName();
+        $scoped = $this->where($column, $value)->first();
+        if ($scoped) {
+            return $scoped;
+        }
+
+        $user = \Illuminate\Support\Facades\Auth::user();
+        if ($user) {
+            $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+            $assignedRecord = $this->withoutGlobalScope('company')
+                ->where($column, $value)
+                ->where(function ($q) use ($user, $empId) {
+                    $q->where('created_by', $user->id);
+                    if ($empId) {
+                        $q->orWhereHas('assignments', fn($a) => $a->where('employee_id', $empId));
+                    }
+                })
+                ->first();
+            if ($assignedRecord) {
+                return $assignedRecord;
+            }
+        }
+
+        abort(404);
     }
 }
 

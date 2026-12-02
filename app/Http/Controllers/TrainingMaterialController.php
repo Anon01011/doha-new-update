@@ -17,7 +17,7 @@ class TrainingMaterialController extends Controller
             abort(403, 'Unauthorized access.');
         }
 
-        if (!$user->isAdmin() && $user->employee_id && (int) $training->company_id !== (int) $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($training->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -50,31 +50,42 @@ class TrainingMaterialController extends Controller
     {
         // Check access
         $user = auth()->user();
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-trainings') || $user->hasPermission('view-trainings');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $isAssigned = $empId && \App\Models\TrainingAssignment::where('training_id', $material->training_id)
+            ->where('employee_id', $empId)
+            ->exists();
 
-        if (!$user->isAdmin() && $user->employee_id && (int) $material->company_id !== (int) $user->employee->company_id) {
+        if (!$canManage && !$isAssigned) {
             abort(403, 'Unauthorized access.');
         }
 
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$isAssigned && !$user->canAccessCompany($material->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        if ($empId && $isAssigned) {
             // Record view/download for progress tracking
-            $this->recordMaterialView($material, $user->employee_id);
+            $this->recordMaterialView($material, $empId);
         }
 
         if (!Storage::disk('public')->exists($material->file_path)) {
             abort(404, 'File not found.');
         }
 
-        return Storage::disk('public')->download($material->file_path, $material->title . '.' . $material->file_type);
+        $safeBase = str_replace(['/', '\\', "\0"], '_', $material->title ?: 'material');
+        $safeExt = preg_replace('/[^a-zA-Z0-9]/', '', (string) $material->file_type) ?: 'bin';
+        return Storage::disk('public')->download($material->file_path, $safeBase . '.' . $safeExt);
     }
 
     public function destroy(TrainingMaterial $material)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && (int) $material->company_id !== (int) $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-trainings')) {
             abort(403, 'Unauthorized access.');
         }
 
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($material->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 

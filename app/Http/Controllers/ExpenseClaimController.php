@@ -11,6 +11,7 @@ use App\Models\Project;
 use App\Models\Setting;
 use App\Services\CurrencyService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Carbon\Carbon;
@@ -236,25 +237,28 @@ class ExpenseClaimController extends Controller
         // Step 27: Initial Automated Validation (Policy Limits & Duplicate Checks)
         $policyViolation = false;
         $violationReason = null;
+        $autoFlagViolations = filter_var(Setting::get('policy_violation_auto_flag', true, $employee->company_id), FILTER_VALIDATE_BOOLEAN);
 
-        // 1. Policy Limit Check (tenant currency)
-        if ($category->policy_limit_amount && (float) $validated['amount'] > (float) $category->policy_limit_amount) {
-            $policyViolation = true;
-            $currencySymbol = CurrencyService::symbol($employee->company_id);
-            $violationReason = "Claim amount ({$currencySymbol}" . number_format((float) $validated['amount'], 2) . ") exceeds category policy limit of {$currencySymbol}" . number_format((float) $category->policy_limit_amount, 2) . ".";
-        }
+        if ($autoFlagViolations) {
+            // 1. Policy Limit Check (tenant currency)
+            if ($category->policy_limit_amount && (float) $validated['amount'] > (float) $category->policy_limit_amount) {
+                $policyViolation = true;
+                $currencySymbol = CurrencyService::symbol($employee->company_id);
+                $violationReason = "Claim amount ({$currencySymbol}" . number_format((float) $validated['amount'], 2) . ") exceeds category policy limit of {$currencySymbol}" . number_format((float) $category->policy_limit_amount, 2) . ".";
+            }
 
-        // 2. Duplicate Check
-        $possibleDuplicate = ExpenseClaim::where('employee_id', $employee->id)
-            ->where('expense_date', $validated['expense_date'])
-            ->where('amount', $validated['amount'])
-            ->where('expense_category_id', $validated['expense_category_id'])
-            ->where('status', '!=', 'rejected')
-            ->first();
+            // 2. Duplicate Check
+            $possibleDuplicate = ExpenseClaim::where('employee_id', $employee->id)
+                ->where('expense_date', $validated['expense_date'])
+                ->where('amount', $validated['amount'])
+                ->where('expense_category_id', $validated['expense_category_id'])
+                ->where('status', '!=', 'rejected')
+                ->first();
 
-        if ($possibleDuplicate) {
-            $policyViolation = true;
-            $violationReason = ($violationReason ? $violationReason . " | " : "") . "Potential duplicate claim detected with Claim #" . $possibleDuplicate->claim_number . " on the same date.";
+            if ($possibleDuplicate) {
+                $policyViolation = true;
+                $violationReason = ($violationReason ? $violationReason . " | " : "") . "Potential duplicate claim detected with Claim #" . $possibleDuplicate->claim_number . " on the same date.";
+            }
         }
 
         // Generate unique 16-digit claim number (0-9)
@@ -262,11 +266,18 @@ class ExpenseClaimController extends Controller
 
         $status = $request->boolean('submit_now', true) ? 'submitted' : 'draft';
 
-        // Determine default reimbursement method from Expense Settings (fallback: payroll)
+        // Determine default reimbursement method from Expense Settings (honoring channel toggles)
+        $allowPayroll = filter_var(Setting::get('allow_payroll_settlement', true, $employee->company_id), FILTER_VALIDATE_BOOLEAN);
+        $allowDirect = filter_var(Setting::get('allow_direct_payment', true, $employee->company_id), FILTER_VALIDATE_BOOLEAN);
         $defaultReimbursementMethod = Setting::get('default_reimbursement_method', 'payroll', $employee->company_id);
         $allowedMethods = ['payroll', 'direct_payment', 'accounts_payable'];
         if (!in_array($defaultReimbursementMethod, $allowedMethods)) {
             $defaultReimbursementMethod = 'payroll';
+        }
+        if ($defaultReimbursementMethod === 'payroll' && !$allowPayroll) {
+            $defaultReimbursementMethod = $allowDirect ? 'direct_payment' : 'accounts_payable';
+        } elseif ($defaultReimbursementMethod === 'direct_payment' && !$allowDirect) {
+            $defaultReimbursementMethod = $allowPayroll ? 'payroll' : 'accounts_payable';
         }
 
         $claim = ExpenseClaim::create([
@@ -646,20 +657,41 @@ class ExpenseClaimController extends Controller
             abort(403, 'Unauthorized.');
         }
 
+        if (!$user->isAdmin() && !$user->canAccessCompany($expense->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        if (!$user->isAdmin() && $empId && (int) $expense->employee_id === (int) $empId) {
+            abort(403, 'Unauthorized. You cannot finance-approve your own expense claim.');
+        }
+
         $validated = $request->validate([
             'reimbursement_method' => 'required|in:payroll,direct_payment,accounts_payable',
             'finance_comments' => 'nullable|string|max:1000',
             'tax_amount' => 'nullable|numeric|min:0',
         ]);
 
-        $expense->update([
-            'status' => 'finance_approved',
-            'finance_reviewer_id' => $user->id,
-            'finance_reviewed_at' => now(),
-            'reimbursement_method' => $validated['reimbursement_method'],
-            'finance_comments' => $validated['finance_comments'] ?? null,
-            'tax_amount' => $validated['tax_amount'] ?? $expense->tax_amount,
-        ]);
+        $approved = DB::transaction(function () use ($expense, $user, $validated) {
+            $locked = ExpenseClaim::whereKey($expense->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, ['manager_approved', 'submitted'], true)) {
+                return false;
+            }
+            $locked->update([
+                'status' => 'finance_approved',
+                'finance_reviewer_id' => $user->id,
+                'finance_reviewed_at' => now(),
+                'reimbursement_method' => $validated['reimbursement_method'],
+                'finance_comments' => $validated['finance_comments'] ?? null,
+                'tax_amount' => $validated['tax_amount'] ?? $locked->tax_amount,
+            ]);
+            return true;
+        });
+
+        if (!$approved) {
+            return redirect()->back()->with('error', 'Expense claim is not in a pending approval state.');
+        }
+
+        $expense->refresh();
 
         NotificationService::notifyEmployee(
             $expense->employee_id,
@@ -684,16 +716,33 @@ class ExpenseClaimController extends Controller
             abort(403, 'Unauthorized.');
         }
 
+        if (!$user->isAdmin() && !$user->canAccessCompany($expense->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
         $validated = $request->validate([
             'finance_comments' => 'required|string|max:1000',
         ]);
 
-        $expense->update([
-            'status' => 'rejected',
-            'finance_reviewer_id' => $user->id,
-            'finance_comments' => $validated['finance_comments'],
-            'is_locked' => true,
-        ]);
+        $rejected = DB::transaction(function () use ($expense, $user, $validated) {
+            $locked = ExpenseClaim::whereKey($expense->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, ['manager_approved', 'submitted'], true)) {
+                return false;
+            }
+            $locked->update([
+                'status' => 'rejected',
+                'finance_reviewer_id' => $user->id,
+                'finance_comments' => $validated['finance_comments'],
+                'is_locked' => true,
+            ]);
+            return true;
+        });
+
+        if (!$rejected) {
+            return redirect()->back()->with('error', 'Expense claim cannot be rejected in its current state.');
+        }
+
+        $expense->refresh();
 
         NotificationService::notifyEmployee(
             $expense->employee_id,
@@ -718,18 +767,41 @@ class ExpenseClaimController extends Controller
             abort(403, 'Unauthorized.');
         }
 
+        if (!$user->isAdmin() && !$user->canAccessCompany($expense->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $allowDirect = filter_var(Setting::get('allow_direct_payment', true, $expense->company_id), FILTER_VALIDATE_BOOLEAN);
+        if (!$allowDirect) {
+            return redirect()->back()->with('error', 'Direct payment reimbursement is disabled by branch Expense Settings.');
+        }
+
+        $requireFinanceApproval = filter_var(Setting::get('require_finance_approval', true, $expense->company_id), FILTER_VALIDATE_BOOLEAN);
+        $allowedPayStatuses = $requireFinanceApproval ? ['finance_approved'] : ['finance_approved', 'manager_approved'];
+
         $validated = $request->validate([
             'payment_reference' => 'required|string|max:255',
             'paid_at' => 'required|date',
         ]);
 
-        $expense->update([
-            'reimbursement_status' => 'paid',
-            'paid_at' => $validated['paid_at'],
-            'paid_by' => $user->id,
-            'payment_reference' => $validated['payment_reference'],
-            'is_locked' => true,
-        ]);
+        $paid = DB::transaction(function () use ($expense, $user, $validated, $allowedPayStatuses) {
+            $locked = ExpenseClaim::whereKey($expense->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, $allowedPayStatuses, true) || $locked->reimbursement_status === 'paid') {
+                return false;
+            }
+            $locked->update([
+                'reimbursement_status' => 'paid',
+                'paid_at' => $validated['paid_at'],
+                'paid_by' => $user->id,
+                'payment_reference' => $validated['payment_reference'],
+                'is_locked' => true,
+            ]);
+            return true;
+        });
+
+        if (!$paid) {
+            return redirect()->back()->with('error', 'Expense claim must be finance-approved and unpaid before recording payment.');
+        }
 
         return redirect()->back()->with('success', 'Expense reimbursement payment recorded successfully.');
     }
@@ -737,7 +809,14 @@ class ExpenseClaimController extends Controller
     public function destroy(ExpenseClaim $expense)
     {
         $user = auth()->user();
-        if ($user->isEmployee() && $expense->employee_id !== $user->employee_id) {
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-expenses');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+
+        if (!$canManage) {
+            if (!$empId || (int) $expense->employee_id !== (int) $empId) {
+                abort(403, 'Unauthorized.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($expense->company_id)) {
             abort(403, 'Unauthorized.');
         }
 

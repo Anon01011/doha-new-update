@@ -73,10 +73,12 @@ class TrainingController extends Controller
                 $q->where('exit_status', '!=', 'exited')->orWhereNull('exit_status');
             })
             ->orderBy('name');
-        if (!$user->isAdmin() && $user->employee_id) {
-            $companyId = $user->employee->company_id ?? null;
-            if ($companyId) {
-                $employeeQuery->where('company_id', $companyId);
+        if (!$user->isAdmin()) {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            if ($assignedCompanyIds->isNotEmpty()) {
+                $employeeQuery->whereIn('company_id', $assignedCompanyIds);
+            } else {
+                $employeeQuery->whereRaw('1 = 0');
             }
         }
         $employees = $employeeQuery->get();
@@ -108,11 +110,12 @@ class TrainingController extends Controller
             'company_id' => 'required|exists:companies,id',
         ]);
 
+        if (!$user->isAdmin() && !$user->canAccessCompany($validated['company_id'])) {
+            abort(403, 'Unauthorized. Cannot create training for another branch.');
+        }
+
         $validated['status'] = 'scheduled';
         $validated['created_by'] = Auth::id();
-
-        // BelongsToCompany handles isolation during creation if company_id is provided.
-        // If not provided, it will use current user's company_id via trait boot.
 
         Training::create($validated);
         return redirect()->route('trainings.index')->with('success', 'Training created successfully!');
@@ -121,11 +124,11 @@ class TrainingController extends Controller
     public function show(Training $training)
     {
         $user = Auth::user();
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-trainings');
 
-        // BelongsToCompany handles branch isolation.
-
-        if (!$user->isAdmin() && !$user->hasPermission('view-trainings')) {
-            $isAssigned = $training->assignments()->where('employee_id', $user->employee_id)->exists();
+        if (!$canManage && !$user->hasPermission('view-trainings')) {
+            $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+            $isAssigned = $empId && $training->assignments()->where('employee_id', $empId)->exists();
             if (!$isAssigned) {
                 abort(403, 'Unauthorized access.');
             }
@@ -133,6 +136,11 @@ class TrainingController extends Controller
 
         // Load relationships including Quiz
         $training->load(['creator', 'assignments.employee', 'sessions.attendance', 'materials', 'certificates', 'evaluations', 'quiz.questions']);
+
+        // Hide answer key from trainees / non-management viewers
+        if (!$canManage && $training->quiz && $training->quiz->questions) {
+            $training->quiz->questions->each->makeHidden(['correct_answer']);
+        }
 
         // Calculate progress for current user if employee
         $userProgress = null;

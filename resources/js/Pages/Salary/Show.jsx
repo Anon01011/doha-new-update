@@ -27,6 +27,7 @@ export default function Show({ salaryPosting, userRole = 'employee', loanInstall
     const { auth, appSettings } = usePage().props;
     const user = auth?.user || {};
     const canManagePayroll = user.role === 'admin' || (user.permissions && user.permissions.includes('manage-payroll'));
+    const canApprovePayroll = user.role === 'admin' || (user.permissions && (user.permissions.includes('approve-salary-postings') || user.permissions.includes('manage-payroll')));
     const { code: currency } = resolveCurrency({ appSettings });
 
     const [calculationDetails, setCalculationDetails] = useState(payrollDetails);
@@ -163,20 +164,20 @@ export default function Show({ salaryPosting, userRole = 'employee', loanInstall
                             <FaPrint size={10} />
                             Generate Slip
                         </a>
-                        {canManagePayroll && ['draft', 'pending'].includes(salaryPosting.status?.toLowerCase()) && (
+                        {canApprovePayroll && ['draft', 'pending'].includes(salaryPosting.status?.toLowerCase()) && (
                             <div className="flex items-center gap-2 w-full sm:w-auto">
                                 <button
                                     onClick={handleApprove}
-                                    className="flex-1 sm:flex-none px-6 py-2.5 bg-emerald-600 text-white rounded-lg text-[10px] font-normal uppercase tracking-normal hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 active:scale-95 flex items-center justify-center gap-2"
+                                    className="flex-1 sm:flex-none px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-[11px] font-semibold uppercase tracking-wide hover:bg-emerald-700 transition-all shadow-sm active:scale-95 flex items-center justify-center gap-2"
                                 >
-                                    <FaCheckCircle size={10} />
+                                    <FaCheckCircle size={12} />
                                     Approve
                                 </button>
                                 <button
                                     onClick={handleReject}
-                                    className="flex-1 sm:flex-none px-6 py-2.5 bg-rose-600 text-white rounded-lg text-[10px] font-normal uppercase tracking-normal hover:bg-rose-700 transition-all shadow-lg shadow-rose-100 active:scale-95 flex items-center justify-center gap-2"
+                                    className="flex-1 sm:flex-none px-5 py-2.5 bg-rose-600 text-white rounded-xl text-[11px] font-semibold uppercase tracking-wide hover:bg-rose-700 transition-all shadow-sm active:scale-95 flex items-center justify-center gap-2"
                                 >
-                                    <FaTimesCircle size={10} />
+                                    <FaTimesCircle size={12} />
                                     Reject
                                 </button>
                             </div>
@@ -184,9 +185,9 @@ export default function Show({ salaryPosting, userRole = 'employee', loanInstall
                         {canManagePayroll && (
                             <Link
                                 href={route('salary-postings.edit', salaryPosting.id)}
-                                className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 text-white rounded-lg text-[10px] font-normal uppercase tracking-normal hover:bg-primary transition-all shadow-lg shadow-slate-200 active:scale-95 flex items-center justify-center gap-2"
+                                className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 text-white rounded-xl text-[11px] font-semibold uppercase tracking-wide hover:bg-primary transition-all shadow-sm active:scale-95 flex items-center justify-center gap-2"
                             >
-                                <FaEdit size={10} />
+                                <FaEdit size={12} />
                                 Edit Record
                             </Link>
                         )}
@@ -319,34 +320,42 @@ export default function Show({ salaryPosting, userRole = 'employee', loanInstall
 
                     {/* Intelligence Sidebar */}
                     <div className="space-y-5">
-                        <div className="bg-slate-900 rounded-lg p-6 text-white shadow-2xl shadow-slate-200 relative overflow-hidden group">
+                        <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 rounded-2xl p-6 text-white shadow-xl shadow-slate-200 relative overflow-hidden group">
                             <div className="absolute top-0 right-0 p-8 text-white opacity-10 group-hover:scale-110 transition-transform">
                                 <FaFileInvoiceDollar size={80} />
                             </div>
-                            <h3 className="text-[10px] font-normal uppercase tracking-[0.3em] mb-6 text-white flex items-center gap-2">
-                                <span className="w-2 h-2 bg-primary rounded-full"></span>
+                            <h3 className="text-[11px] font-semibold uppercase tracking-[0.25em] mb-6 text-indigo-200 flex items-center gap-2">
+                                <span className="w-2 h-2 bg-emerald-400 rounded-full"></span>
                                 Salary Summary
                             </h3>
                             
                             <div className="space-y-6 relative z-10">
                                 <div>
-                                    <p className="text-[10px] font-normal text-white uppercase tracking-normal mb-2">Net Pay</p>
+                                    <p className="text-[10px] font-medium text-slate-300 uppercase tracking-wider mb-1.5">Net Pay</p>
                                     <div className="flex items-baseline gap-2">
-                                        <span className="text-sm font-normal text-white">{currency}</span>
-                                        <h2 className="text-4xl font-normal tracking-normal">
+                                        <span className="text-sm font-semibold text-indigo-300">{currency}</span>
+                                        <h2 className="text-4xl font-bold tracking-tight tabular-nums">
                                             {new Intl.NumberFormat('en-US', { minimumFractionDigits: 2 }).format(netSalary)}
                                         </h2>
                                     </div>
                                 </div>
 
-                                <div className="space-y-4 pt-6 border-t border-white/10">
+                                <div className="space-y-3 pt-6 border-t border-white/10">
                                     <div className="flex justify-between items-center">
-                                        <span className="text-[10px] font-normal text-white uppercase tracking-normal">Date</span>
-                                        <span className="text-[10px] font-normal text-white uppercase">{formatDate(salaryPosting.created_at)}</span>
+                                        <span className="text-[10px] font-medium text-slate-300 uppercase tracking-wider">Gross Earnings</span>
+                                        <span className="text-xs font-semibold tabular-nums text-emerald-300">+{formatCurrency(totalEarnings)}</span>
                                     </div>
                                     <div className="flex justify-between items-center">
-                                        <span className="text-[10px] font-normal text-white uppercase tracking-normal">Priority</span>
-                                        <span className="text-[10px] font-normal text-white uppercase">CRITICAL</span>
+                                        <span className="text-[10px] font-medium text-slate-300 uppercase tracking-wider">Total Deductions</span>
+                                        <span className="text-xs font-semibold tabular-nums text-rose-300">-{formatCurrency(totalDeductions)}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-[10px] font-medium text-slate-300 uppercase tracking-wider">Posted Date</span>
+                                        <span className="text-xs font-medium text-white">{formatDate(salaryPosting.created_at)}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-[10px] font-medium text-slate-300 uppercase tracking-wider">Approval Status</span>
+                                        <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-white/10 text-white">{statusStyle.label}</span>
                                     </div>
                                 </div>
                             </div>

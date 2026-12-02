@@ -14,6 +14,10 @@ trait BelongsToEmployeeBranch
     protected static function bootBelongsToEmployeeBranch()
     {
         static::addGlobalScope('employee_branch', function (Builder $builder) {
+            if (app()->runningInConsole()) {
+                return;
+            }
+
             // Guard against recursive resolution while the guard is still
             // authenticating the user.
             if (!Auth::hasUser()) {
@@ -32,23 +36,40 @@ trait BelongsToEmployeeBranch
                 return;
             }
 
-            if ($user->employee_id) {
-                // Get company_id from employee table directly to avoid relationship recursion
-                $companyId = \Illuminate\Support\Facades\DB::table('employees')
-                    ->where('id', $user->employee_id)
-                    ->value('company_id');
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+            $selfEmployeeId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
 
-                if ($companyId) {
-                    $builder->whereHas('employee', function ($query) use ($companyId) {
-                        $query->where('company_id', $companyId);
-                    });
-                }
-            } else {
-                // A non-admin user with no linked employee profile has no
-                // business context. Returning no rows is safer than returning
-                // every row in the system.
+            if ($assignedCompanyIds->isEmpty() && $subordinateIds->isEmpty() && !$selfEmployeeId) {
+                // Non-admin with no company, subordinates, or linked employee sees no rows.
                 $builder->whereRaw('1 = 0');
+                return;
             }
+
+            $builder->whereHas('employee', function ($query) use ($assignedCompanyIds, $subordinateIds, $selfEmployeeId) {
+                $query->withoutGlobalScope('company')->where(function ($sub) use ($assignedCompanyIds, $subordinateIds, $selfEmployeeId) {
+                    $added = false;
+                    if ($assignedCompanyIds->isNotEmpty()) {
+                        $sub->whereIn('company_id', $assignedCompanyIds);
+                        $added = true;
+                    }
+                    if ($subordinateIds->isNotEmpty()) {
+                        if ($added) {
+                            $sub->orWhereIn('id', $subordinateIds);
+                        } else {
+                            $sub->whereIn('id', $subordinateIds);
+                            $added = true;
+                        }
+                    }
+                    if ($selfEmployeeId) {
+                        if ($added) {
+                            $sub->orWhere('id', $selfEmployeeId);
+                        } else {
+                            $sub->where('id', $selfEmployeeId);
+                        }
+                    }
+                });
+            });
         });
     }
 }

@@ -12,13 +12,17 @@ class TrainingEvaluationController extends Controller
     public function store(Request $request, TrainingAssignment $assignment)
     {
         $user = auth()->user();
+        $canManage = $user->isAdmin() || $user->isHR() || $user->hasPermission('manage-trainings');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
 
-        if ($user->isEmployee() && $assignment->employee_id !== $user->employee_id) {
-            abort(403, 'Unauthorized access.');
-        }
-
-        if (!$user->isAdmin() && !$user->isEmployee() && $user->employee_id && $assignment->company_id != $user->employee->company_id) {
-            abort(403, 'Unauthorized access to another branch.');
+        if (!$canManage) {
+            if (!$empId || (int) $assignment->employee_id !== (int) $empId) {
+                abort(403, 'Unauthorized access.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($assignment->company_id)) {
+            if (!$empId || (int) $assignment->employee_id !== (int) $empId) {
+                abort(403, 'Unauthorized access to another branch.');
+            }
         }
 
         if ($assignment->evaluation) {

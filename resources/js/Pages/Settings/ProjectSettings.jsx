@@ -1,14 +1,15 @@
 import SettingsLayout from './SettingsLayout';
 import { useForm } from '@inertiajs/react';
+import { toSettingBool } from '@/helpers/settings';
 
 export default function ProjectSettings({ settings }) {
     const { data, setData, post, processing } = useForm({
         default_visibility: settings.default_visibility || 'public',
-        budget_tracking_enabled: settings.budget_tracking_enabled || true,
-        budget_alert_threshold: settings.budget_alert_threshold || 80,
-        milestone_notifications: settings.milestone_notifications || true,
-        completion_requires_all_tasks: settings.completion_requires_all_tasks || true,
-        project_time_tracking: settings.project_time_tracking || false,
+        budget_tracking_enabled: toSettingBool(settings.budget_tracking_enabled, true),
+        budget_alert_threshold: settings.budget_alert_threshold ?? 80,
+        milestone_notifications: toSettingBool(settings.milestone_notifications, true),
+        completion_requires_all_tasks: toSettingBool(settings.completion_requires_all_tasks, true),
+        project_time_tracking: toSettingBool(settings.project_time_tracking, false),
         default_member_role: settings.default_member_role || 'member',
     });
 

@@ -1,16 +1,17 @@
 import SettingsLayout from './SettingsLayout';
 import { useForm } from '@inertiajs/react';
+import { toSettingBool } from '@/helpers/settings';
 
 export default function TaskSettings({ settings }) {
     const { data, setData, post, processing } = useForm({
         default_task_priority: settings.default_task_priority || 'medium',
-        auto_assignment_enabled: settings.auto_assignment_enabled || false,
-        task_overdue_notification: settings.task_overdue_notification || true,
-        reminder_days_before_due: settings.reminder_days_before_due || 2,
-        allow_task_rejection: settings.allow_task_rejection || true,
-        require_completion_notes: settings.require_completion_notes || false,
-        time_tracking_mandatory: settings.time_tracking_mandatory || false,
-        subtask_inherit_priority: settings.subtask_inherit_priority || true,
+        auto_assignment_enabled: toSettingBool(settings.auto_assignment_enabled, false),
+        task_overdue_notification: toSettingBool(settings.task_overdue_notification, true),
+        reminder_days_before_due: settings.reminder_days_before_due ?? 2,
+        allow_task_rejection: toSettingBool(settings.allow_task_rejection, true),
+        require_completion_notes: toSettingBool(settings.require_completion_notes, false),
+        time_tracking_mandatory: toSettingBool(settings.time_tracking_mandatory, false),
+        subtask_inherit_priority: toSettingBool(settings.subtask_inherit_priority, true),
     });
 
     const handleSubmit = (e) => {

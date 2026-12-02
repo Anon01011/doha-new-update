@@ -32,3 +32,6 @@ Schedule::command('model:prune', ['--model' => 'Illuminate\Notifications\Databas
 
 // Clear expired password reset tokens
 Schedule::command('auth:clear-resets')->weekly();
+
+// Trigger scheduled automated database & media backups
+Schedule::command('backup:auto-run')->hourly()->withoutOverlapping();

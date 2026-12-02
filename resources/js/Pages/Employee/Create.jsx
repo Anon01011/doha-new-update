@@ -10,6 +10,7 @@ import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
 import FormErrorNotification from '@/Components/FormErrorNotification';
 import { resolveCurrency, resolveCountry } from '@/helpers/currency';
 import { buildReportingOptions, flattenReportingOptions } from '@/helpers/reportingOptions';
+import EmployeeSalaryStructureCard from '@/Components/EmployeeSalaryStructureCard';
 import {
     FiUser, FiCreditCard, FiMapPin, FiBriefcase, FiClock, FiDollarSign,
     FiFileText, FiPlus, FiTrash2, FiArrowRight, FiArrowLeft, FiEye,
@@ -20,7 +21,7 @@ import {
 
 export default function CreateEmployee(props) {
     const { appSettings } = usePage().props;
-    const { code: currency } = resolveCurrency({ appSettings });
+    const { code: currency, symbol: currency_symbol } = resolveCurrency({ appSettings });
     const appCountry = resolveCountry({ appSettings });
     const isIndiaMode = appCountry === 'IN';
     const isQatarMode = appCountry === 'QA';
@@ -482,10 +483,20 @@ export default function CreateEmployee(props) {
     };
 
     // Salary Structure Helpers
-    const addSalaryStructure = () => {
+    const addSalaryStructure = (preset = null) => {
+        const nextRow = preset && typeof preset === 'object' && preset.component_id
+            ? {
+                component_id: preset.component_id,
+                amount: preset.amount ?? 0,
+                name: preset.name ?? '',
+                type: preset.type ?? '',
+                value_type: preset.value_type || 'flat',
+            }
+            : { component_id: '', amount: 0, name: '', type: '', value_type: 'flat' };
+
         setData('salary_structures', [
             ...data.salary_structures,
-            { component_id: '', amount: 0, name: '', type: '', value_type: 'flat' }
+            nextRow,
         ]);
     };
 
@@ -1421,82 +1432,18 @@ export default function CreateEmployee(props) {
                                     </div>
 
                                     {/* Dynamic Salary Components Sub-section */}
-                                    <div className="mt-8 pt-6 border-t border-slate-100">
-                                        <div className="flex items-center justify-between mb-4">
-                                            <div>
-                                                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Salary Components Breakup</h4>
-                                                <p className="text-xs text-slate-500">Allowances (HRA, Transport) and Deductions</p>
-                                            </div>
-                                            {can_edit_salary && (
-                                                <button
-                                                    type="button"
-                                                    onClick={addSalaryStructure}
-                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-semibold transition-colors border border-indigo-200/60"
-                                                >
-                                                    <FiPlus className="w-3.5 h-3.5" />
-                                                    <span>Add Component</span>
-                                                </button>
-                                            )}
-                                        </div>
-
-                                        <div className="space-y-3">
-                                            {data.salary_structures.map((item, index) => (
-                                                <div key={index} className="flex flex-wrap sm:flex-nowrap items-center gap-3 p-3 bg-slate-50/60 rounded-xl border border-slate-200/80">
-                                                    <div className="flex-1 min-w-[200px]">
-                                                        <select
-                                                            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium"
-                                                            value={item.component_id}
-                                                            onChange={e => updateSalaryStructure(index, 'component_id', e.target.value)}
-                                                            required
-                                                        >
-                                                            <option value="">Select Component...</option>
-                                                            {salaryComponents.map(c => (
-                                                                <option key={c.id} value={c.id}>{c.name} ({c.type})</option>
-                                                            ))}
-                                                        </select>
-                                                    </div>
-
-                                                    <div className="w-28">
-                                                        <select
-                                                            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium"
-                                                            value={item.value_type || 'flat'}
-                                                            onChange={e => updateSalaryStructure(index, 'value_type', e.target.value)}
-                                                        >
-                                                            <option value="flat">Flat ({currency})</option>
-                                                            <option value="percentage">Percentage (%)</option>
-                                                        </select>
-                                                    </div>
-
-                                                    <div className="w-32 relative">
-                                                        <input
-                                                            type="number"
-                                                            step="0.01"
-                                                            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-right"
-                                                            value={item.amount}
-                                                            onChange={e => updateSalaryStructure(index, 'amount', e.target.value)}
-                                                            placeholder="0.00"
-                                                            required
-                                                        />
-                                                    </div>
-
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => removeSalaryStructure(index)}
-                                                        className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                                        title="Delete Component"
-                                                    >
-                                                        <FiTrash2 className="w-4 h-4" />
-                                                    </button>
-                                                </div>
-                                            ))}
-
-                                            {data.salary_structures.length === 0 && (
-                                                <div className="text-center py-6 border-2 border-dashed border-slate-200 rounded-xl">
-                                                    <p className="text-xs text-slate-400">No additional allowances or deductions configured.</p>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
+                                    <EmployeeSalaryStructureCard
+                                        items={data.salary_structures}
+                                        salaryComponents={salaryComponents}
+                                        basicSalary={data.basic_salary}
+                                        currency={currency}
+                                        currencySymbol={currency_symbol}
+                                        canEdit={can_edit_salary}
+                                        onAdd={addSalaryStructure}
+                                        onRemove={removeSalaryStructure}
+                                        onUpdate={updateSalaryStructure}
+                                        salarySummary={salarySummary}
+                                    />
                                 </div>
                             </div>
                         )}

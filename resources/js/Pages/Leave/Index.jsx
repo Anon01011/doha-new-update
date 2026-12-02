@@ -35,16 +35,26 @@ export default function Index({ leaveRequests, leaveBalances, stats = null, stat
     const [bulkApproveModal, setBulkApproveModal] = useState({ show: false, remarks: '', sameForAll: true, error: '' });
 
     const canUserApprove = (request) => {
+        if (request.approval_state) {
+            return Boolean(request.approval_state.can_approve);
+        }
         if (request.status === 'approved' || request.status === 'rejected' || request.status === 'cancelled') {
             return false;
         }
-        if (isAdmin || auth.user?.role === 'hr' || hasPermission('approve-leave-requests') || hasPermission('manage-leaves')) {
+        if (isAdmin || auth.user?.role === 'hr' || hasPermission('approve-leave-requests') || hasPermission('approve-leave-hr') || hasPermission('approve-leave-manager') || hasPermission('manage-leaves')) {
             return true;
         }
         if (auth.user?.employee_id && request.manager_id && auth.user.employee_id == request.manager_id && request.manager_approval_status === 'pending') {
             return true;
         }
         return false;
+    };
+
+    const canUserReject = (request) => {
+        if (request.approval_state) {
+            return Boolean(request.approval_state.can_reject);
+        }
+        return canUserApprove(request);
     };
 
     const approvableRequests = leaveRequests.data?.filter(canUserApprove) || [];
@@ -184,7 +194,7 @@ export default function Index({ leaveRequests, leaveBalances, stats = null, stat
         if (request.status === 'rejected') return 'Rejected';
         if (request.status === 'cancelled') return 'Cancelled';
         if (request.manager_approval_status === 'pending') return 'Pending Manager';
-        if (request.manager_approval_status === 'approved' && request.hr_approval_status === 'pending') return 'Pending HR';
+        if (['approved', 'not_required'].includes(request.manager_approval_status) && request.hr_approval_status === 'pending') return 'Pending HR';
         return 'Pending';
     };
 
@@ -709,22 +719,22 @@ export default function Index({ leaveRequests, leaveBalances, stats = null, stat
                                             <td className="px-6 py-4 text-right">
                                                 <div className="flex items-center justify-end gap-2">
                                                     {canUserApprove(request) && (
-                                                        <>
-                                                            <button
-                                                                onClick={() => handleSingleApprove(request)}
-                                                                title="Approve Request"
-                                                                className="p-2 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 hover:text-emerald-700 rounded-xl transition-all border border-emerald-100 shadow-sm"
-                                                            >
-                                                                <FaCheck size={11} />
-                                                            </button>
-                                                            <button
-                                                                onClick={() => handleSingleReject(request)}
-                                                                title="Reject Request"
-                                                                className="p-2 bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 rounded-xl transition-all border border-rose-100 shadow-sm"
-                                                            >
-                                                                <FaTimes size={11} />
-                                                            </button>
-                                                        </>
+                                                        <button
+                                                            onClick={() => handleSingleApprove(request)}
+                                                            title={request.approval_state?.can_approve_l1 ? 'Approve (Level 1 Manager)' : 'Approve (Final Branch HR)'}
+                                                            className="p-2 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 hover:text-emerald-700 rounded-xl transition-all border border-emerald-100 shadow-sm"
+                                                        >
+                                                            <FaCheck size={11} />
+                                                        </button>
+                                                    )}
+                                                    {canUserReject(request) && (
+                                                        <button
+                                                            onClick={() => handleSingleReject(request)}
+                                                            title="Reject Request"
+                                                            className="p-2 bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 rounded-xl transition-all border border-rose-100 shadow-sm"
+                                                        >
+                                                            <FaTimes size={11} />
+                                                        </button>
                                                     )}
                                                     <Link
                                                         href={route('leave-requests.show', request.id)}
@@ -786,8 +796,9 @@ export default function Index({ leaveRequests, leaveBalances, stats = null, stat
                                     className={`px-3.5 py-2 rounded-xl text-[10px] font-normal transition-all ${link.active ? 'bg-slate-900 text-white shadow-lg shadow-slate-200' :
                                             !link.url ? 'text-slate-200 cursor-not-allowed' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
                                         }`}
-                                    dangerouslySetInnerHTML={{ __html: link.label }}
-                                />
+                                >
+                                    {String(link.label ?? '').replace(/&laquo;/g, '«').replace(/&raquo;/g, '»')}
+                                </Link>
                             ))}
                         </div>
                     </div>

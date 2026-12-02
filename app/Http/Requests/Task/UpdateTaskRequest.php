@@ -13,23 +13,28 @@ class UpdateTaskRequest extends FormRequest
     public function authorize(): bool
     {
         $user = Auth::user();
-        $task = $this->route('task');
-        $isEmp = $user && ($user->isEmployee() || $user->role === 'employee');
+        if (!$user) {
+            return false;
+        }
 
-        // Project Lead check
-        $isProjectLead = false;
-        if ($task->project_id && $isEmp && $user->employee_id) {
-            $isProjectLead = \App\Models\ProjectMember::where('project_id', $task->project_id)
-                ->where('employee_id', $user->employee_id)
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        $task = $this->route('task');
+        if ($user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('edit-tasks')) {
+            return !$task || $user->canAccessCompany($task->branch_id);
+        }
+
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        if ($task && $task->project_id && $empId) {
+            return \App\Models\ProjectMember::where('project_id', $task->project_id)
+                ->where('employee_id', $empId)
                 ->where('role', 'lead')
                 ->exists();
         }
 
-        if ($isEmp && !$isProjectLead) {
-            return false;
-        }
-
-        return true;
+        return false;
     }
 
     /**

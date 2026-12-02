@@ -43,7 +43,7 @@
         <tbody>
             @foreach($grievances as $grievance)
             <tr>
-                <td>{{ $grievance->employee->name }}</td>
+                <td>{{ $grievance->employee?->name ?? 'Unknown' }}</td>
                 <td>{{ $grievance->subject }}</td>
                 <td>
                     <span class="{{ $grievance->priority === 'high' || $grievance->priority === 'urgent' ? 'bg-rose' : ($grievance->priority === 'medium' ? 'bg-amber' : 'bg-sky') }}">

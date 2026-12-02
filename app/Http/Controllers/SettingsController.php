@@ -164,15 +164,53 @@ class SettingsController extends Controller
         ]);
     }
 
-    public function updateSystemSettings(Request $request)
+    private function authorizeSettingsWrite(): void
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$request->has('company_id')) {
-            // Managers must have a company_id context for branding
-            $companyId = $user->employee_id ? $user->employee->company_id : null;
-        } else {
-            $companyId = $request->input('company_id');
+        if (!$user || (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-settings'))) {
+            abort(403, 'Unauthorized. Only administrators or HR can modify settings.');
         }
+    }
+
+    private function resolveSettingsCompanyId(?Request $request = null, bool $forWrite = false): ?int
+    {
+        $user = auth()->user();
+        if (!$user) {
+            abort(403, 'Unauthenticated.');
+        }
+
+        if ($user->isAdmin()) {
+            if ($request && $request->filled('company_id')) {
+                return (int) $request->input('company_id');
+            }
+            return null;
+        }
+
+        $assignedIds = $user->getAssignedCompanyIds();
+        if ($request && $request->filled('company_id')) {
+            $requestedId = (int) $request->input('company_id');
+            if (!$assignedIds->contains($requestedId)) {
+                abort(403, 'Unauthorized access to another branch settings.');
+            }
+            return $requestedId;
+        }
+
+        $fallbackId = $assignedIds->first();
+        if (!$fallbackId) {
+            if ($forWrite) {
+                abort(403, 'Unauthorized. Non-admin users cannot modify global settings.');
+            }
+            return null;
+        }
+
+        return (int) $fallbackId;
+    }
+
+    public function updateSystemSettings(Request $request)
+    {
+        $this->authorizeSettingsWrite();
+        $user = auth()->user();
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         // Only Super Admin can save to .env
         $saveToEnv = $request->input('save_to_env');
@@ -410,8 +448,7 @@ class SettingsController extends Controller
 
     private function getSystemSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId(request(), false);
 
         return [
             'app_name' => Setting::get('app_name', config('app.name', 'Laravel'), $companyId),
@@ -631,36 +668,92 @@ class SettingsController extends Controller
 
     // ==================== Leave Settings ====================
 
-    public function leaveSettings()
+    public function leaveSettings(Request $request)
     {
         $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $user->isAdmin()
+            ? ($request->filled('company_id') ? (int) $request->query('company_id') : null)
+            : $this->resolveSettingsCompanyId($request, false);
 
         $settings = $this->getModuleSettings('leave', $companyId);
+        $defaults = [
+            'leave_accrual_method'            => 'monthly',
+            'carry_forward_enabled'           => true,
+            'max_carry_forward_days'          => 10,
+            'leave_approval_workflow'         => 'multi',
+            'leave_l1_approver_roles'         => ['manager'],
+            'leave_l2_approver_roles'         => ['hr', 'admin'],
+            'leave_require_manager_before_hr' => true,
+            'leave_allow_admin_override'      => true,
+            'leave_no_manager_fallback'       => 'hr',
+            'minimum_notice_period'           => 3,
+            'max_consecutive_days'            => 15,
+            'negative_balance_allowed'        => false,
+            'probation_leave_eligibility'     => false,
+            'enable_leave_attachment'         => false,
+            'attachment_max_size_mb'          => 5,
+            'attachment_allowed_types'        => 'pdf,jpg,jpeg,png,doc,docx',
+        ];
+        $settings = array_merge($defaults, $settings);
+
+        $companies = $user->isAdmin()
+            ? Company::orderBy('name')->get(['id', 'name'])
+            : Company::whereIn('id', $user->getAssignedCompanyIds())->orderBy('name')->get(['id', 'name']);
+
+        $availableRoles = \App\Models\Role::where('is_active', true)
+            ->where('slug', '!=', 'employee')
+            ->orderBy('name')
+            ->get(['id', 'name', 'slug']);
 
         return Inertia::render('Settings/LeaveSettings', [
-            'settings' => $settings,
+            'settings'            => $settings,
+            'companies'           => $companies,
+            'availableRoles'      => $availableRoles,
+            'selected_company_id' => $companyId ? (int) $companyId : null,
+            'is_admin'            => $user->isAdmin(),
         ]);
     }
 
     public function updateLeaveSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
-            'leave_accrual_method'       => 'nullable|in:monthly,yearly,custom',
-            'carry_forward_enabled'      => 'nullable|boolean',
-            'max_carry_forward_days'     => 'nullable|integer|min:0',
-            'leave_approval_workflow'    => 'nullable|in:single,multi',
-            'minimum_notice_period'      => 'nullable|integer|min:0',
-            'max_consecutive_days'       => 'nullable|integer|min:0',
-            'negative_balance_allowed'   => 'nullable|boolean',
-            'probation_leave_eligibility'=> 'nullable|boolean',
-            'enable_leave_attachment'    => 'nullable|boolean',
-            'attachment_max_size_mb'     => 'nullable|integer|min:1|max:100',
-            'attachment_allowed_types'   => 'nullable|string|max:500',
+            'scope_type'                      => 'nullable|in:global,company',
+            'company_id'                      => 'nullable|exists:companies,id',
+            'leave_accrual_method'            => 'nullable|in:monthly,yearly,custom',
+            'carry_forward_enabled'           => 'nullable|boolean',
+            'max_carry_forward_days'          => 'nullable|integer|min:0',
+            'leave_approval_workflow'         => 'nullable|in:single,multi',
+            'leave_l1_approver_roles'         => 'nullable|array',
+            'leave_l1_approver_roles.*'       => 'string|exists:roles,slug',
+            'leave_l2_approver_roles'         => 'nullable|array',
+            'leave_l2_approver_roles.*'       => 'string|exists:roles,slug',
+            'leave_require_manager_before_hr' => 'nullable|boolean',
+            'leave_allow_admin_override'      => 'nullable|boolean',
+            'leave_no_manager_fallback'       => 'nullable|in:branch_l1,hr',
+            'minimum_notice_period'           => 'nullable|integer|min:0',
+            'max_consecutive_days'            => 'nullable|integer|min:0',
+            'negative_balance_allowed'        => 'nullable|boolean',
+            'probation_leave_eligibility'     => 'nullable|boolean',
+            'enable_leave_attachment'         => 'nullable|boolean',
+            'attachment_max_size_mb'          => 'nullable|integer|min:1|max:100',
+            'attachment_allowed_types'        => 'nullable|string|max:500',
         ]);
 
         $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $scopeType = $request->input('scope_type', $user->isAdmin() ? 'global' : 'company');
+        if (!$user->isAdmin() && $scopeType === 'global') {
+            abort(403, 'Unauthorized. Non-admin users cannot modify global leave settings.');
+        }
+
+        $companyId = ($scopeType === 'company')
+            ? $this->resolveSettingsCompanyId($request, true)
+            : null;
+        if (!$user->isAdmin() && !$companyId) {
+            abort(403, 'Unauthorized. Branch context is required.');
+        }
+
+        unset($validated['scope_type'], $validated['company_id']);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'leave', $this->getSettingType($value), $companyId);
@@ -674,11 +767,18 @@ class SettingsController extends Controller
     public function payrollSettings(Request $request)
     {
         $user = auth()->user();
-        $companyId = $request->query('company_id', $user->employee_id ? $user->employee->company_id : null);
+        $companyId = $user->isAdmin()
+            ? ($request->filled('company_id') ? (int) $request->query('company_id') : null)
+            : $this->resolveSettingsCompanyId($request, false);
         $departmentId = $request->query('department_id', null);
 
-        $companies = \App\Models\Company::select('id', 'name')->get();
-        $departments = \App\Models\Department::select('id', 'name')->get();
+        $assignedCompanyIds = $user->getAssignedCompanyIds();
+        $companies = $user->isAdmin()
+            ? \App\Models\Company::select('id', 'name')->get()
+            : \App\Models\Company::whereIn('id', $assignedCompanyIds)->select('id', 'name')->get();
+        $departments = $user->isAdmin()
+            ? \App\Models\Department::select('id', 'name')->get()
+            : \App\Models\Department::whereIn('company_id', $assignedCompanyIds)->select('id', 'name')->get();
 
         $settings = $this->getModuleSettings('payroll', $companyId, $departmentId);
 
@@ -688,11 +788,13 @@ class SettingsController extends Controller
             'departments' => $departments,
             'selected_company_id' => $companyId ? (int) $companyId : null,
             'selected_department_id' => $departmentId ? (int) $departmentId : null,
+            'is_admin' => $user->isAdmin(),
         ]);
     }
 
     public function updatePayrollSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'scope_type' => 'nullable|in:global,company,department',
             'company_id' => 'nullable|exists:companies,id',
@@ -729,8 +831,18 @@ class SettingsController extends Controller
             'appraisal_letter_send_email' => 'nullable|boolean',
         ]);
 
-        $scopeType = $request->input('scope_type', 'global');
-        $companyId = ($scopeType === 'company' || $scopeType === 'department') ? ($request->input('company_id') ?: null) : null;
+        $user = auth()->user();
+        $scopeType = $request->input('scope_type', $user->isAdmin() ? 'global' : 'company');
+        if (!$user->isAdmin() && $scopeType === 'global') {
+            abort(403, 'Unauthorized. Only Super Admin can modify global payroll settings.');
+        }
+
+        $companyId = ($scopeType === 'company' || $scopeType === 'department')
+            ? ($user->isAdmin() ? ($request->input('company_id') ?: null) : $this->resolveSettingsCompanyId($request, true))
+            : null;
+        if (!$user->isAdmin() && !$companyId) {
+            abort(403, 'Unauthorized. Branch context is required.');
+        }
         $departmentId = $scopeType === 'department' ? ($request->input('department_id') ?: null) : null;
 
         if ($request->hasFile('salary_slip_stamp')) {
@@ -756,8 +868,7 @@ class SettingsController extends Controller
 
     public function trainingSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('training', $companyId);
 
@@ -768,6 +879,7 @@ class SettingsController extends Controller
 
     public function updateTrainingSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'certificate_auto_generation' => 'nullable|boolean',
             'minimum_attendance_percentage' => 'nullable|integer|min:0|max:100',
@@ -779,8 +891,7 @@ class SettingsController extends Controller
             'session_reminder_hours' => 'nullable|integer|min:0',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'training', $this->getSettingType($value), $companyId);
@@ -793,8 +904,7 @@ class SettingsController extends Controller
 
     public function taskSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('task', $companyId);
 
@@ -805,6 +915,7 @@ class SettingsController extends Controller
 
     public function updateTaskSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'default_task_priority' => 'nullable|in:low,medium,high,urgent',
             'auto_assignment_enabled' => 'nullable|boolean',
@@ -816,8 +927,7 @@ class SettingsController extends Controller
             'subtask_inherit_priority' => 'nullable|boolean',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'task', $this->getSettingType($value), $companyId);
@@ -830,8 +940,7 @@ class SettingsController extends Controller
 
     public function projectSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('project', $companyId);
 
@@ -842,6 +951,7 @@ class SettingsController extends Controller
 
     public function updateProjectSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'default_visibility' => 'nullable|in:public,private',
             'budget_tracking_enabled' => 'nullable|boolean',
@@ -852,8 +962,7 @@ class SettingsController extends Controller
             'default_member_role' => 'nullable|in:member,viewer,lead',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'project', $this->getSettingType($value), $companyId);
@@ -866,8 +975,7 @@ class SettingsController extends Controller
 
     public function grievanceSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('grievance', $companyId);
 
@@ -878,6 +986,7 @@ class SettingsController extends Controller
 
     public function updateGrievanceSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'response_sla_hours' => 'nullable|integer|min:0',
             'escalation_enabled' => 'nullable|boolean',
@@ -892,8 +1001,7 @@ class SettingsController extends Controller
             'grievance_categories.*' => 'string|distinct|max:255',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'grievance', $this->getSettingType($value), $companyId);
@@ -906,8 +1014,7 @@ class SettingsController extends Controller
 
     public function documentSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('document', $companyId);
 
@@ -918,6 +1025,7 @@ class SettingsController extends Controller
 
     public function updateDocumentSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'expiry_notification_days' => 'nullable|integer|min:0',
             'second_reminder_days' => 'nullable|integer|min:0',
@@ -928,8 +1036,7 @@ class SettingsController extends Controller
             'auto_archive_expired' => 'nullable|boolean',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'document', $this->getSettingType($value), $companyId);
@@ -942,8 +1049,7 @@ class SettingsController extends Controller
 
     public function loanSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('loan', $companyId);
 
@@ -954,6 +1060,7 @@ class SettingsController extends Controller
 
     public function updateLoanSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'max_loan_amount' => 'nullable|numeric|min:0',
             'maximum_active_loans' => 'nullable|integer|min:0',
@@ -962,8 +1069,7 @@ class SettingsController extends Controller
             'approval_workflow_level' => 'nullable|integer|min:1',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'loan', $this->getSettingType($value), $companyId);
@@ -976,8 +1082,7 @@ class SettingsController extends Controller
 
     public function employeeSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('employee', $companyId);
 
@@ -988,6 +1093,7 @@ class SettingsController extends Controller
 
     public function updateEmployeeSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'employee_code_prefix' => 'nullable|string|max:20|regex:/^[A-Za-z0-9\-_:\/]*$/',
             'default_probation_months' => 'nullable|integer|min:0',
@@ -996,8 +1102,7 @@ class SettingsController extends Controller
             'allow_duplicate_email' => 'nullable|boolean',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'employee', $this->getSettingType($value), $companyId);
@@ -1024,8 +1129,7 @@ class SettingsController extends Controller
 
     public function integrationSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('integration', $companyId);
 
@@ -1044,6 +1148,7 @@ class SettingsController extends Controller
 
     public function updateIntegrationSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $validated = $request->validate([
             'roster_send_email'    => 'nullable|boolean',
             'roster_send_whatsapp' => 'nullable|boolean',
@@ -1103,8 +1208,15 @@ class SettingsController extends Controller
             'plivo_whatsapp_from' => 'nullable|string|max:255',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        foreach (['whatsapp_api_url', 'sms_api_url', 'infobip_base_url'] as $urlField) {
+            if (!empty($validated[$urlField]) && !\App\Services\UrlSafetyService::isSafeExternalUrl($validated[$urlField])) {
+                return back()->withErrors([
+                    $urlField => 'URL must use HTTPS and point to a public external host.',
+                ])->withInput();
+            }
+        }
+
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             // Skip masked placeholder '***' for secret fields — preserve the existing stored secret.
@@ -1121,8 +1233,7 @@ class SettingsController extends Controller
 
     public function offboardingSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('offboarding', $companyId);
 
@@ -1134,7 +1245,7 @@ class SettingsController extends Controller
             'minimum_notice_days' => 30,
             'require_asset_clearance' => true,
             'require_finance_clearance' => true,
-            'require_exit_interview' => false,
+            'require_exit_interview' => true,
             'auto_archive_employee_on_complete' => true,
             'relieving_letter_signatory_name' => Setting::get('app_name', config('app.name', 'Earth Doha Group')) . ' Management',
             'relieving_letter_signatory_title' => 'Head of Human Resources',
@@ -1184,6 +1295,7 @@ class SettingsController extends Controller
 
     public function updateOffboardingSettings(Request $request)
     {
+        $this->authorizeSettingsWrite();
         $allowedTemplates = ['relieving_letter', 'relieving_letter_classic', 'relieving_letter_modern', 'relieving_letter_comprehensive'];
 
         $validated = $request->validate([
@@ -1201,8 +1313,7 @@ class SettingsController extends Controller
             'relieving_letter_signatory_title' => 'nullable|string|max:255',
         ]);
 
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'offboarding', $this->getSettingType($value), $companyId);
@@ -1224,7 +1335,7 @@ class SettingsController extends Controller
             $template = 'relieving_letter';
         }
 
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
         $company = $companyId ? \App\Models\Company::find($companyId) : \App\Models\Company::first();
 
         if (!$company) {
@@ -1271,10 +1382,15 @@ class SettingsController extends Controller
             'updated_at' => now(),
         ];
 
+        $signatoryName = Setting::get('relieving_letter_signatory_name', 'Authorized Signatory', $companyId);
+        $signatoryTitle = Setting::get('relieving_letter_signatory_title', 'Human Resources & People Operations', $companyId);
+
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.' . $template, [
             'offboarding' => $sampleOffboarding,
             'employee' => $sampleEmployee,
             'company' => $company,
+            'signatoryName' => $signatoryName,
+            'signatoryTitle' => $signatoryTitle,
         ])->setPaper('a4', 'portrait');
 
         return $pdf->stream("Sample_Relieving_Letter_{$template}.pdf");
@@ -1284,8 +1400,7 @@ class SettingsController extends Controller
 
     public function expenseSettings()
     {
-        $user = auth()->user();
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId();
 
         $settings = $this->getModuleSettings('expense', $companyId);
 
@@ -1319,7 +1434,7 @@ class SettingsController extends Controller
             'policy_violation_auto_flag'   => 'nullable|boolean',
         ]);
 
-        $companyId = $user->employee_id ? $user->employee->company_id : null;
+        $companyId = $this->resolveSettingsCompanyId($request, true);
 
         foreach ($validated as $key => $value) {
             Setting::set($key, $value, 'expense', $this->getSettingType($value), $companyId);

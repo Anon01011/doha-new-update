@@ -204,11 +204,16 @@ function TaskRow({ task, offboardingRef, canUpdate }) {
 export default function Show({
     offboarding,
     tasksByRole = {},
+    clearanceSummary = null,
+    offboardingPolicies = {},
     leaveBalances = [],
     userRole = 'employee',
     isManagementRole = false,
     canApprove = false,
-    canSettle = false
+    canUpdateTasks = false,
+    canSettle = false,
+    canUnlock = false,
+    canConductExitInterview = true
 }) {
     const { format: formatCurrency } = useCurrency();
     const formatINR = (v) => formatCurrency(v || 0);
@@ -250,11 +255,19 @@ export default function Show({
         router.post(route('offboarding.settlement', offboardingRef));
     };
 
-    // Calculate progress
+    // Calculate progress (use server clearanceSummary when provided)
     const allTasks = useMemo(() => Object.values(tasksByRole).flat(), [tasksByRole]);
-    const totalTasks = allTasks.length;
-    const completedTasks = allTasks.filter(t => t.status === 'completed').length;
+    const totalTasks = clearanceSummary?.total ?? allTasks.length;
+    const completedTasks = clearanceSummary
+        ? (clearanceSummary.completed + clearanceSummary.skipped)
+        : allTasks.filter(t => ['completed', 'skipped'].includes(t.status)).length;
     const percentDone = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+    const requireExitInterview = offboardingPolicies?.require_exit_interview !== false;
+    const hasExitInterview = Boolean(offboarding.exit_interview || offboarding.exitInterview);
+
+    const handleProceedSettlement = () => {
+        router.post(route('offboarding.proceed-settlement', offboardingRef));
+    };
 
     // Filter tasks by search query
     const filteredTasksByRole = useMemo(() => {
@@ -334,18 +347,20 @@ export default function Show({
                             </>
                         )}
 
-                        <Link
-                            href={route('offboarding.exit-interview', offboardingRef)}
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-all ${offboarding.exitInterview
-                                ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                                }`}
-                        >
-                            <FiMessageSquare className="w-4 h-4 text-sky-500" />
-                            {offboarding.exitInterview ? 'Exit Interview' : 'Conduct Exit Interview'}
-                        </Link>
+                        {canConductExitInterview && (
+                            <Link
+                                href={route('offboarding.exit-interview', offboardingRef)}
+                                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-all ${hasExitInterview
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                                    }`}
+                            >
+                                <FiMessageSquare className="w-4 h-4 text-sky-500" />
+                                {hasExitInterview ? 'Edit / View Exit Interview' : 'Conduct Exit Interview'}
+                            </Link>
+                        )}
 
-                        {offboarding.status === 'completed' && ['admin', 'hr'].includes(userRole) && (
+                        {offboarding.status === 'completed' && canUnlock && (
                             <button
                                 onClick={() => setUnlockModal(true)}
                                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 rounded-lg hover:bg-amber-100 transition-all shadow-xs cursor-pointer"
@@ -441,6 +456,95 @@ export default function Show({
                     </div>
                 </div>
 
+                {/* Guided Workflow Next-Step Banner */}
+                {offboarding.status !== 'cancelled' && (
+                    <div className={`rounded-xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs ${
+                        offboarding.status === 'completed'
+                            ? 'bg-emerald-50/70 border-emerald-200'
+                            : offboarding.status === 'exit_interview_pending'
+                                ? 'bg-sky-50/80 border-sky-200'
+                                : offboarding.status === 'settlement_pending'
+                                    ? 'bg-indigo-50/70 border-indigo-200'
+                                    : 'bg-amber-50/70 border-amber-200'
+                    }`}>
+                        <div className="flex items-start gap-3">
+                            <div className={`p-2 rounded-lg shrink-0 ${
+                                offboarding.status === 'completed' ? 'bg-emerald-600 text-white'
+                                    : offboarding.status === 'exit_interview_pending' ? 'bg-sky-600 text-white'
+                                        : offboarding.status === 'settlement_pending' ? 'bg-indigo-600 text-white'
+                                            : 'bg-amber-500 text-white'
+                            }`}>
+                                <FiInfo className="w-4 h-4" />
+                            </div>
+                            <div className="space-y-0.5">
+                                <p className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                                    {offboarding.status === 'pending_approval' && 'Step 1 — Awaiting Separation Approval'}
+                                    {['approved', 'in_progress', 'clearance_pending'].includes(offboarding.status) && 'Step 2 — Complete Departmental Clearance Checklist'}
+                                    {offboarding.status === 'exit_interview_pending' && 'Step 3 — Clearance Done: Conduct Exit Interview'}
+                                    {offboarding.status === 'settlement_pending' && 'Step 4 — Final Settlement (F&F) & Sign-off'}
+                                    {offboarding.status === 'completed' && 'Step 5 — Offboarding Completed & Relieving Certificate Issued'}
+                                </p>
+                                <p className="text-xs text-slate-600">
+                                    {offboarding.status === 'pending_approval' && 'Manager and/or HR review is required before generating departmental clearance tasks.'}
+                                    {['approved', 'in_progress', 'clearance_pending'].includes(offboarding.status) && `${completedTasks} of ${totalTasks} clearance tasks completed. Complete or skip remaining tasks to unlock the Exit Interview stage.`}
+                                    {offboarding.status === 'exit_interview_pending' && (
+                                        requireExitInterview
+                                            ? 'All departmental clearances are complete. Company policy requires completing the Exit Interview before calculating F&F Settlement.'
+                                            : 'All departmental clearances are complete. Conduct the Exit Interview or proceed directly to Final Settlement.'
+                                    )}
+                                    {offboarding.status === 'settlement_pending' && (
+                                        offboarding.net_settlement_amount == null
+                                            ? 'Exit interview is complete. Calculate the Final Settlement (F&F) preview before completing offboarding.'
+                                            : 'Final Settlement preview is ready. Review deductions and approve completion to finalize separation.'
+                                    )}
+                                    {offboarding.status === 'completed' && 'All clearances, exit feedback, and final settlement records are finalized.'}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                            {offboarding.status === 'exit_interview_pending' && (
+                                <>
+                                    <Link
+                                        href={route('offboarding.exit-interview', offboardingRef)}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-sky-600 text-white rounded-lg hover:bg-sky-700 transition-all shadow-xs"
+                                    >
+                                        <FiMessageSquare className="w-4 h-4" />
+                                        {hasExitInterview ? 'Review Exit Interview' : 'Conduct Exit Interview'}
+                                    </Link>
+                                    {!requireExitInterview && canSettle && (
+                                        <button
+                                            type="button"
+                                            onClick={handleProceedSettlement}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-all cursor-pointer"
+                                        >
+                                            Skip to Settlement
+                                        </button>
+                                    )}
+                                </>
+                            )}
+                            {offboarding.status === 'settlement_pending' && canSettle && (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={handleSettlement}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-all shadow-xs cursor-pointer"
+                                    >
+                                        <FiRefreshCw className="w-3.5 h-3.5" />
+                                        {offboarding.net_settlement_amount == null ? 'Calculate Final Settlement' : 'Recalculate F&F'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCompleteModal(true)}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-all shadow-xs cursor-pointer"
+                                    >
+                                        <FiCheckCircle className="w-4 h-4" /> Complete Offboarding
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                )}
+
                 {/* 2-Column Layout */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
@@ -532,7 +636,7 @@ export default function Show({
                                                         key={task.id}
                                                         task={task}
                                                         offboardingRef={offboardingRef}
-                                                        canUpdate={true}
+                                                        canUpdate={canUpdateTasks}
                                                     />
                                                 ))}
                                             </div>
@@ -550,27 +654,31 @@ export default function Show({
                         )}
 
                         {/* Exit Interview Summary Card */}
-                        {offboarding.exitInterview && (
+                        {(offboarding.exitInterview || offboarding.exit_interview) && (() => {
+                            const interview = offboarding.exitInterview || offboarding.exit_interview;
+                            return (
                             <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
                                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                                     <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">
                                         <FiStar className="text-amber-500 w-4 h-4" /> Exit Interview Feedback
                                     </h3>
-                                    <Link
-                                        href={route('offboarding.exit-interview', offboardingRef)}
-                                        className="text-xs text-sky-600 font-semibold hover:underline"
-                                    >
-                                        Edit / Review
-                                    </Link>
+                                    {canConductExitInterview && (
+                                        <Link
+                                            href={route('offboarding.exit-interview', offboardingRef)}
+                                            className="text-xs text-sky-600 font-semibold hover:underline"
+                                        >
+                                            Edit / Review
+                                        </Link>
+                                    )}
                                 </div>
 
                                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                                     {[
-                                        { label: 'Job Satisfaction', value: offboarding.exitInterview.job_satisfaction_rating },
-                                        { label: 'Management', value: offboarding.exitInterview.management_rating },
-                                        { label: 'Work Culture', value: offboarding.exitInterview.work_environment_rating },
-                                        { label: 'Compensation', value: offboarding.exitInterview.compensation_rating },
-                                        { label: 'Career Growth', value: offboarding.exitInterview.growth_opportunity_rating },
+                                        { label: 'Job Satisfaction', value: interview.job_satisfaction_rating },
+                                        { label: 'Management', value: interview.management_rating },
+                                        { label: 'Work Culture', value: interview.work_environment_rating },
+                                        { label: 'Compensation', value: interview.compensation_rating },
+                                        { label: 'Career Growth', value: interview.growth_opportunity_rating },
                                     ].map(({ label, value }) => (
                                         <div key={label} className="text-center p-2.5 bg-slate-50 rounded-lg border border-slate-100">
                                             <p className="text-[10px] text-slate-400 font-semibold truncate mb-1">{label}</p>
@@ -584,14 +692,15 @@ export default function Show({
                                     ))}
                                 </div>
 
-                                {offboarding.exitInterview.reason_for_leaving && (
+                                {interview.reason_for_leaving && (
                                     <div className="p-3 bg-slate-50 rounded-lg text-xs space-y-0.5">
                                         <p className="font-semibold text-slate-700">Reason for Leaving:</p>
-                                        <p className="text-slate-600">{offboarding.exitInterview.reason_for_leaving}</p>
+                                        <p className="text-slate-600">{interview.reason_for_leaving}</p>
                                     </div>
                                 )}
                             </div>
-                        )}
+                            );
+                        })()}
                     </div>
 
                     {/* Right Column (4 cols): Employee Details, Settlement, Leaves */}
@@ -623,47 +732,57 @@ export default function Show({
                         </div>
 
                         {/* Final Settlement (F&F) Card */}
-                        {(offboarding.net_settlement_amount > 0 || offboarding.status === 'settlement_pending' || offboarding.status === 'completed') && (
+                        {(offboarding.net_settlement_amount != null || ['exit_interview_pending', 'settlement_pending', 'completed'].includes(offboarding.status)) && (
                             <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-3.5">
                                 <div className="flex items-center justify-between">
                                     <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-2">
                                         <FiDollarSign className="text-emerald-500" /> Final Settlement (F&F)
                                     </h3>
-                                    {canSettle && offboarding.status !== 'completed' && (
+                                    {canSettle && offboarding.status === 'settlement_pending' && (
                                         <button
+                                            type="button"
                                             onClick={handleSettlement}
                                             className="text-xs text-rose-600 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
                                         >
-                                            <FiRefreshCw className="w-3 h-3" /> Recalculate
+                                            <FiRefreshCw className="w-3 h-3" /> {offboarding.net_settlement_amount != null ? 'Recalculate' : 'Calculate Now'}
                                         </button>
                                     )}
                                 </div>
-                                <div className="space-y-2 text-xs">
-                                    {[
-                                        ['Basic Salary till LWD', offboarding.basic_salary_till_lwd],
-                                        ['Leave Encashment', offboarding.leave_encashment_amount],
-                                        ['Gratuity', offboarding.gratuity_amount],
-                                        ['Deductions / Advances', offboarding.deductions_total],
-                                    ].map(([label, val]) => (
-                                        <div key={label} className="flex justify-between items-center py-0.5">
-                                            <span className="text-slate-400">{label}</span>
-                                            <span className={`font-semibold ${label.includes('Deductions') ? 'text-rose-600' : 'text-slate-800'}`}>
-                                                {val != null ? formatINR(val) : '—'}
-                                            </span>
+                                {offboarding.status === 'exit_interview_pending' && requireExitInterview && !hasExitInterview ? (
+                                    <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg border border-slate-100">
+                                        Final Settlement will unlock automatically once the Exit Interview is recorded.
+                                    </p>
+                                ) : (
+                                    <>
+                                        <div className="space-y-2 text-xs">
+                                            {[
+                                                ['Basic Salary till LWD', offboarding.basic_salary_till_lwd],
+                                                ['Leave Encashment', offboarding.leave_encashment_amount],
+                                                ['Gratuity', offboarding.gratuity_amount],
+                                                ['Deductions / Advances', offboarding.deductions_total],
+                                            ].map(([label, val]) => (
+                                                <div key={label} className="flex justify-between items-center py-0.5">
+                                                    <span className="text-slate-400">{label}</span>
+                                                    <span className={`font-semibold ${label.includes('Deductions') ? 'text-rose-600' : 'text-slate-800'}`}>
+                                                        {val != null ? formatINR(val) : '—'}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                            <div className="flex justify-between items-center border-t border-slate-100 pt-2.5 font-bold">
+                                                <span className="text-slate-800">Net Payable</span>
+                                                <span className="text-emerald-600 text-sm font-bold">{offboarding.net_settlement_amount != null ? formatINR(offboarding.net_settlement_amount) : 'Not Calculated'}</span>
+                                            </div>
                                         </div>
-                                    ))}
-                                    <div className="flex justify-between items-center border-t border-slate-100 pt-2.5 font-bold">
-                                        <span className="text-slate-800">Net Payable</span>
-                                        <span className="text-emerald-600 text-sm font-bold">{formatINR(offboarding.net_settlement_amount)}</span>
-                                    </div>
-                                </div>
-                                {canSettle && offboarding.status === 'settlement_pending' && !offboarding.settlement_approved && (
-                                    <button
-                                        onClick={() => setCompleteModal(true)}
-                                        className="w-full py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-all shadow-xs mt-2 cursor-pointer"
-                                    >
-                                        Approve Settlement & Complete
-                                    </button>
+                                        {canSettle && offboarding.status === 'settlement_pending' && !offboarding.settlement_approved && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setCompleteModal(true)}
+                                                className="w-full py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-all shadow-xs mt-2 cursor-pointer"
+                                            >
+                                                Approve Settlement &amp; Complete
+                                            </button>
+                                        )}
+                                    </>
                                 )}
                             </div>
                         )}

@@ -1,15 +1,16 @@
 import SettingsLayout from './SettingsLayout';
 import { useForm } from '@inertiajs/react';
+import { toSettingBool } from '@/helpers/settings';
 
 export default function GrievanceSettings({ settings }) {
     const { data, setData, post, processing } = useForm({
-        response_sla_hours: settings.response_sla_hours || 48,
-        escalation_enabled: settings.escalation_enabled || true,
-        escalation_after_hours: settings.escalation_after_hours || 72,
-        anonymous_submission_allowed: settings.anonymous_submission_allowed || true,
-        require_evidence_attachment: settings.require_evidence_attachment || false,
-        auto_close_after_days: settings.auto_close_after_days || 30,
-        notify_on_status_change: settings.notify_on_status_change || true,
+        response_sla_hours: settings.response_sla_hours ?? 48,
+        escalation_enabled: toSettingBool(settings.escalation_enabled, true),
+        escalation_after_hours: settings.escalation_after_hours ?? 72,
+        anonymous_submission_allowed: toSettingBool(settings.anonymous_submission_allowed, true),
+        require_evidence_attachment: toSettingBool(settings.require_evidence_attachment, false),
+        auto_close_after_days: settings.auto_close_after_days ?? 30,
+        notify_on_status_change: toSettingBool(settings.notify_on_status_change, true),
         warning_letter_types: settings.warning_letter_types || ['Warning', 'Strict Warning', 'Show Cause', 'Termination'],
         grievance_categories: settings.grievance_categories || ['Harassment', 'Pay & Benefits', 'Work Conditions', 'Discrimination', 'Interpersonal Conflict', 'Other'],
     });

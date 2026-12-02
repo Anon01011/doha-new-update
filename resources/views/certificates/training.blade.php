@@ -111,12 +111,12 @@
             <div class="header">Certificate of Completion</div>
             <div class="sub-header">This is to certify that</div>
 
-            <div class="recipient">{{ $certificate->employee->name }}</div>
+            <div class="recipient">{{ $certificate->employee?->name ?? 'Employee' }}</div>
 
             <div class="content">
                 has successfully completed the training program<br><br>
-                <span class="training-title">{{ $certificate->training->title }}</span><br><br>
-                conducted by {{ $certificate->company->name }}<br>
+                <span class="training-title">{{ $certificate->training?->title ?? 'Training Program' }}</span><br><br>
+                conducted by {{ $certificate->company?->name ?? config('app.name') }}<br>
                 on {{ \Carbon\Carbon::parse($certificate->issue_date)->format('F d, Y') }}
             </div>
 

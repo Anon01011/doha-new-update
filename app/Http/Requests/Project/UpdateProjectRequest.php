@@ -13,21 +13,28 @@ class UpdateProjectRequest extends FormRequest
     public function authorize(): bool
     {
         $user = Auth::user();
-        $project = $this->route('project');
-        $isEmp = $user && ($user->isEmployee() || $user->role === 'employee');
+        if (!$user) {
+            return false;
+        }
 
-        $isProjectLead = false;
-        if ($isEmp && $user->employee_id) {
-            $isProjectLead = \App\Models\ProjectMember::where('project_id', $project->id)
-                ->where('employee_id', $user->employee_id)
+        $project = $this->route('project');
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        if ($user->isHR() || $user->isManager() || $user->hasPermission('manage-projects') || $user->hasPermission('edit-projects')) {
+            return !$project || $user->canAccessCompany($project->branch_id);
+        }
+
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        if ($project && $empId) {
+            return \App\Models\ProjectMember::where('project_id', $project->id)
+                ->where('employee_id', $empId)
                 ->where('role', 'lead')
                 ->exists();
         }
 
-        if ($isEmp && !$isProjectLead) {
-            return false;
-        }
-        return true;
+        return false;
     }
 
     /**

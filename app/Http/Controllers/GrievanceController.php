@@ -147,9 +147,21 @@ class GrievanceController extends Controller
             return back()->with('error', 'Anonymous submission is not allowed by system settings.');
         }
 
-        // BelongsToCompany handles multi-tenancy for managers/admins.
-        if ($user->isEmployee() && $user->employee_id && $validated['employee_id'] != $user->employee_id) {
-             abort(403, 'You can only create grievances for yourself.');
+        // Default-deny: unauthorized/null roles cannot file; plain employees can only file for themselves
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager()
+            && !$user->hasPermission('manage-grievances') && !$user->hasPermission('create-grievances') && !$user->isEmployee()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $canManageAny = $user->isAdmin() || $user->isHR() || $user->isManager()
+            || $user->hasPermission('manage-grievances') || $user->hasPermission('create-grievances');
+        if (!$canManageAny) {
+            if (!$userEmpId || (int) $validated['employee_id'] !== (int) $userEmpId) {
+                abort(403, 'You can only create grievances for yourself.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($employee->company_id) && !$user->isReportingManagerFor($employee)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
         }
 
         // Handle file uploads
@@ -184,8 +196,17 @@ class GrievanceController extends Controller
     public function show(Grievance $grievance)
     {
         $user = auth()->user();
-        if ($user->isEmployee() && $grievance->employee_id != $user->employee_id) {
-            abort(403, 'Unauthorized access.');
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $canViewBranch = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-grievances') || $user->hasPermission('view-grievances');
+
+        if (!$canViewBranch) {
+            if (!$userEmpId || (int) $grievance->employee_id !== (int) $userEmpId) {
+                abort(403, 'Unauthorized access.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($grievance->company_id) && !$user->isReportingManagerFor($grievance->employee)) {
+            if (!$userEmpId || (int) $grievance->employee_id !== (int) $userEmpId) {
+                abort(403, 'Unauthorized access.');
+            }
         }
 
         // BelongsToCompany handles branch isolation.
@@ -203,38 +224,54 @@ class GrievanceController extends Controller
             $grievance->escalation_enabled = Setting::get('escalation_enabled', false, $companyId);
         }
 
-        $users = User::orderBy('name')->get(['id', 'name', 'email']);
+        if ($user->isAdmin()) {
+            $users = User::orderBy('name')->get(['id', 'name', 'email']);
+        } elseif ($canViewBranch) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $users = $assignedIds->isNotEmpty()
+                ? User::whereIn('company_id', $assignedIds)->orderBy('name')->get(['id', 'name', 'email'])
+                : collect();
+        } else {
+            $users = collect();
+        }
 
         return Inertia::render('Grievance/Show', [
             'grievance' => $grievance,
             'users' => $users,
             'userRole' => $user->role,
-            'warningTypes' => Setting::get('warning_letter_types', ['Warning', 'Strict Warning', 'Show Cause', 'Termination'], $grievance->employee->company_id),
+            'warningTypes' => Setting::get('warning_letter_types', ['Warning', 'Strict Warning', 'Show Cause', 'Termination'], $grievance->employee?->company_id),
         ]);
     }
 
     public function edit(Grievance $grievance)
     {
         $user = auth()->user();
-        if ($user->isEmployee()) {
-            abort(403, 'Employees are not permitted to edit grievances once submitted.');
+        if (!$user->isAdmin() && !$user->hasPermission('manage-grievances')) {
+            abort(403, 'Unauthorized access.');
         }
 
-        if (!$user->isAdmin() && !$user->hasPermission('manage-grievances')) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($grievance->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
         // BelongsToCompany handles branch isolation.
 
         $employees = Employee::orderBy('name')->get(['id', 'name', 'employee_code']);
-        $users = User::orderBy('name')->get(['id', 'name', 'email']);
+        if ($user->isAdmin()) {
+            $users = User::orderBy('name')->get(['id', 'name', 'email']);
+        } else {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $users = $assignedIds->isNotEmpty()
+                ? User::whereIn('company_id', $assignedIds)->orderBy('name')->get(['id', 'name', 'email'])
+                : collect();
+        }
 
         return Inertia::render('Grievance/Edit', [
             'grievance' => $grievance,
             'employees' => $employees,
             'users' => $users,
             'userRole' => $user->role,
-            'categories' => Setting::get('grievance_categories', ['Harassment', 'Pay & Benefits', 'Work Conditions', 'Discrimination', 'Interpersonal Conflict', 'Other'], $grievance->employee->company_id),
+            'categories' => Setting::get('grievance_categories', ['Harassment', 'Pay & Benefits', 'Work Conditions', 'Discrimination', 'Interpersonal Conflict', 'Other'], $grievance->employee?->company_id),
         ]);
     }
 
@@ -242,11 +279,11 @@ class GrievanceController extends Controller
     {
         $user = auth()->user();
 
-        if ($user->isEmployee()) {
-            abort(403, 'Employees are not permitted to update grievances.');
+        if (!$user->isAdmin() && !$user->hasPermission('manage-grievances')) {
+            abort(403, 'Unauthorized access.');
         }
 
-        if (!$user->isAdmin() && !$user->hasPermission('manage-grievances')) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($grievance->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 

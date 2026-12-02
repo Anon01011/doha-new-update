@@ -4,12 +4,12 @@ import { useState, useEffect } from 'react';
 import { FiCreditCard, FiLayers, FiSun, FiMoon, FiGlobe, FiMapPin, FiBriefcase, FiAward, FiMail, FiFileText } from 'react-icons/fi';
 import { resolveCurrency } from '@/helpers/currency';
 
-export default function PayrollSettings({ settings, companies = [], departments = [], selected_company_id = null, selected_department_id = null }) {
+export default function PayrollSettings({ settings, companies = [], departments = [], selected_company_id = null, selected_department_id = null, is_admin = false }) {
     const { appSettings } = usePage().props;
     const { symbol: currency_symbol } = resolveCurrency({ appSettings });
 
     const [scopeType, setScopeType] = useState(
-        selected_department_id ? 'department' : (selected_company_id ? 'company' : 'global')
+        selected_department_id ? 'department' : (selected_company_id ? 'company' : (is_admin ? 'global' : 'company'))
     );
     const [selectedCompany, setSelectedCompany] = useState(selected_company_id || (companies[0]?.id || ''));
     const [selectedDepartment, setSelectedDepartment] = useState(selected_department_id || (departments[0]?.id || ''));
@@ -120,16 +120,18 @@ export default function PayrollSettings({ settings, companies = [], departments 
 
                         {/* Scope Pills */}
                         <div className="inline-flex rounded-lg bg-gray-100 p-1 border border-gray-200 text-xs">
-                            <button
-                                type="button"
-                                onClick={() => handleScopeChange('global')}
-                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition-all ${scopeType === 'global'
-                                        ? 'bg-emerald-600 text-white shadow-sm'
-                                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60'
-                                    }`}
-                            >
-                                <FiGlobe size={13} /> Global System
-                            </button>
+                            {is_admin && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleScopeChange('global')}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition-all ${scopeType === 'global'
+                                            ? 'bg-emerald-600 text-white shadow-sm'
+                                            : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60'
+                                        }`}
+                                >
+                                    <FiGlobe size={13} /> Global System
+                                </button>
+                            )}
 
                             {companies.length > 0 && (
                                 <button

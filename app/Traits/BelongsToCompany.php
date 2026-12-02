@@ -100,20 +100,32 @@ trait BelongsToCompany
                         return;
                     }
 
-                    // For records with employee_id: match assigned companies OR records of subordinates
+                    // For records with employee_id: match assigned companies OR subordinates OR self
                     if ($hasEmployeeColumn) {
-                        $query->where(function ($sub) use ($table, $column, $assignedCompanyIds, $subordinateIds) {
+                        $selfEmployeeId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser(Auth::user());
+                        $query->where(function ($sub) use ($table, $column, $assignedCompanyIds, $subordinateIds, $selfEmployeeId) {
+                            $added = false;
                             if ($assignedCompanyIds->isNotEmpty()) {
                                 $sub->whereIn($table . '.' . $column, $assignedCompanyIds);
+                                $added = true;
                             }
                             if ($subordinateIds->isNotEmpty()) {
-                                if ($assignedCompanyIds->isNotEmpty()) {
+                                if ($added) {
                                     $sub->orWhereIn($table . '.employee_id', $subordinateIds);
                                 } else {
                                     $sub->whereIn($table . '.employee_id', $subordinateIds);
+                                    $added = true;
                                 }
                             }
-                            if ($assignedCompanyIds->isEmpty() && $subordinateIds->isEmpty()) {
+                            if ($selfEmployeeId) {
+                                if ($added) {
+                                    $sub->orWhere($table . '.employee_id', $selfEmployeeId);
+                                } else {
+                                    $sub->where($table . '.employee_id', $selfEmployeeId);
+                                    $added = true;
+                                }
+                            }
+                            if (!$added) {
                                 $sub->whereRaw('1 = 0');
                             }
                         });

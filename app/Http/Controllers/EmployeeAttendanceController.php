@@ -1328,7 +1328,7 @@ class EmployeeAttendanceController extends Controller
                 $validated['employee_id'],
                 new \App\Notifications\AttendanceEventNotification(
                     'Attendance Logged',
-                    "An attendance record for {$validated['date']} has been recorded by management ({$validated['status']}).",
+                    "An attendance record for {$validated['date']} has been recorded by management (" . ($validated['attendance'] ?? 'Updated') . ").",
                     $validated['date'],
                     'attendance_event'
                 )
@@ -1340,7 +1340,7 @@ class EmployeeAttendanceController extends Controller
             \App\Services\NotificationService::notifyManagementStakeholders(
                 new \App\Notifications\AttendanceEventNotification(
                     'Attendance Recorded',
-                    "{$user->name} recorded attendance for {$emp->name} on {$validated['date']} ({$validated['status']}).",
+                    "{$user->name} recorded attendance for {$emp->name} on {$validated['date']} (" . ($validated['attendance'] ?? 'Updated') . ").",
                     $validated['date'],
                     'attendance_event'
                 ),
@@ -1362,8 +1362,14 @@ class EmployeeAttendanceController extends Controller
         $user = auth()->user();
         $attendance = EmployeeAttendance::with(['employee', 'company'])->findOrFail($id);
 
-        // BelongsToCompany handles branch isolation.
-        if ($user->isEmployee() && $attendance->employee_id != $user->employee_id && !$user->hasPermission('view-attendance')) {
+        $canViewAny = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('view-attendance') || $user->hasPermission('manage-attendance');
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $isOwner = $userEmpId && (int) $attendance->employee_id === (int) $userEmpId;
+
+        if (!$canViewAny && !$isOwner && !$user->isReportingManagerFor($attendance->employee_id)) {
+            abort(403, 'Unauthorized access.');
+        }
+        if (!$user->isAdmin() && !$isOwner && !$user->canAccessCompany($attendance->company_id) && !$user->isReportingManagerFor($attendance->employee_id)) {
             abort(403, 'Unauthorized access.');
         }
         return \Inertia\Inertia::render('EmployeeAttendance/Show', [
@@ -1377,17 +1383,23 @@ class EmployeeAttendanceController extends Controller
     public function edit(string $id)
     {
         $user = auth()->user();
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-attendance')) {
+            abort(403, 'Unauthorized access.');
+        }
         $attendance = EmployeeAttendance::with(['employee', 'company'])->findOrFail($id);
 
-        if (!$user->isAdmin() && $user->role !== 'hr' && $user->employee_id && $user->employee) {
-            if ($attendance->company_id != $user->employee->company_id) {
-                abort(403, 'Unauthorized access.');
-            }
+        if (!$user->isAdmin() && !$user->canAccessCompany($attendance->company_id) && !$user->isReportingManagerFor($attendance->employee_id)) {
+            abort(403, 'Unauthorized access.');
         }
 
         $compQuery = Company::orderBy('name');
-        if (!$user->isAdmin() && $user->role !== 'hr' && $user->employee_id && $user->employee) {
-            $compQuery->where('id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $compQuery->whereIn('id', $assignedIds);
+            } else {
+                $compQuery->whereRaw('1 = 0');
+            }
         }
         $companies = $compQuery->get(['id', 'name']);
 
@@ -1430,10 +1442,8 @@ class EmployeeAttendanceController extends Controller
         $attendance = EmployeeAttendance::findOrFail($id);
 
         // Multi-tenancy check for existing record
-        if (!$user->isAdmin() && $user->role !== 'hr' && $user->employee_id && $user->employee) {
-            if ($attendance->company_id != $user->employee->company_id) {
-                abort(403, 'Unauthorized access.');
-            }
+        if (!$user->isAdmin() && !$user->canAccessCompany($attendance->company_id) && !$user->isReportingManagerFor($attendance->employee_id)) {
+            abort(403, 'Unauthorized access.');
         }
 
         $validated = $request->validate([
@@ -1451,9 +1461,9 @@ class EmployeeAttendanceController extends Controller
         ]);
 
         // Multi-tenancy check for target company
-        if (!$user->isAdmin() && $user->role !== 'hr' && $user->employee_id && $user->employee) {
+        if (!$user->isAdmin()) {
             $isSubordinate = !empty($validated['employee_id']) && $user->isReportingManagerFor((int) $validated['employee_id']);
-            if ($validated['company_id'] != $user->employee->company_id && !$isSubordinate) {
+            if (!$user->canAccessCompany($validated['company_id']) && !$isSubordinate) {
                 abort(403, 'Unauthorized access to another branch.');
             }
         }
@@ -1542,7 +1552,7 @@ class EmployeeAttendanceController extends Controller
                 $attendance->employee_id,
                 new \App\Notifications\AttendanceEventNotification(
                     'Attendance Adjusted',
-                    "Your attendance record for {$attendance->date} was updated by management ({$attendance->status}).",
+                    "Your attendance record for {$attendance->date} was updated by management (" . ($attendance->attendance ?? 'Updated') . ").",
                     $attendance->date,
                     'attendance_event'
                 )
@@ -1554,7 +1564,7 @@ class EmployeeAttendanceController extends Controller
             \App\Services\NotificationService::notifyManagementStakeholders(
                 new \App\Notifications\AttendanceEventNotification(
                     'Attendance Adjusted',
-                    "{$user->name} adjusted attendance for {$emp->name} on {$attendance->date} ({$attendance->status}).",
+                    "{$user->name} adjusted attendance for {$emp->name} on {$attendance->date} (" . ($attendance->attendance ?? 'Updated') . ").",
                     $attendance->date,
                     'attendance_event'
                 ),
@@ -1576,11 +1586,14 @@ class EmployeeAttendanceController extends Controller
         $user = auth()->user();
 
         // Only admin and HR can delete attendance records
-        if (!in_array($user->role, ['admin', 'hr'])) {
+        if (!$user->isAdmin() && !$user->isHR()) {
             abort(403, 'Unauthorized. Only admin and HR can delete attendance records.');
         }
 
         $attendance = EmployeeAttendance::findOrFail($id);
+        if (!$user->isAdmin() && !$user->canAccessCompany($attendance->company_id)) {
+            abort(403, 'Unauthorized access.');
+        }
         $attendance->delete();
 
         return redirect()->route('employee-attendances.index')

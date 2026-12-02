@@ -19,11 +19,23 @@ class TaskAssignmentController extends Controller
 
         // Multi-tenancy scoping
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id) {
-            $query->whereHas('employee', function ($q) use ($user) {
-                $q->where('company_id', $user->employee->company_id);
-            });
-        } elseif ($user->role === 'admin' && $request->has('company_id')) {
+        $canManage = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('view-tasks');
+
+        if (!$user->isAdmin()) {
+            if (!$canManage) {
+                $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+                $query->where('employee_id', $empId ?: -1);
+            } else {
+                $assignedIds = $user->getAssignedCompanyIds();
+                if ($assignedIds->isNotEmpty()) {
+                    $query->whereHas('employee', function ($q) use ($assignedIds) {
+                        $q->whereIn('company_id', $assignedIds);
+                    });
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
+            }
+        } elseif ($user->isAdmin() && $request->has('company_id')) {
             $query->whereHas('employee', function ($q) use ($request) {
                 $q->where('company_id', $request->company_id);
             });
@@ -42,14 +54,24 @@ class TaskAssignmentController extends Controller
     public function create(Request $request)
     {
         $user = auth()->user();
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-tasks') && !$user->hasPermission('assign-tasks')) {
+            abort(403, 'Unauthorized access.');
+        }
+
         $taskId = $request->query('task_id');
         $tasksQuery = Task::query();
         $employeesQuery = Employee::query();
         $branches = $user->isAdmin() ? \App\Models\Company::orderBy('name')->get(['id', 'name']) : [];
 
-        if (!$user->isAdmin() && $user->employee_id) {
-            $tasksQuery->where('branch_id', $user->employee->company_id);
-            $employeesQuery->where('company_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $tasksQuery->whereIn('branch_id', $assignedIds);
+                $employeesQuery->whereIn('company_id', $assignedIds);
+            } else {
+                $tasksQuery->whereRaw('1 = 0');
+                $employeesQuery->whereRaw('1 = 0');
+            }
         }
 
         $tasks = $tasksQuery->orderBy('title')->get(['id', 'title', 'project_id', 'branch_id']);
@@ -66,6 +88,11 @@ class TaskAssignmentController extends Controller
 
     public function store(Request $request)
     {
+        $user = auth()->user();
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-tasks') && !$user->hasPermission('assign-tasks')) {
+            abort(403, 'Unauthorized access.');
+        }
+
         $validated = $request->validate([
             'task_id' => 'required|exists:tasks,id',
             'employee_ids' => 'required|array|min:1',
@@ -73,12 +100,28 @@ class TaskAssignmentController extends Controller
             'remarks' => 'nullable|string|max:2000',
         ]);
 
-        $user = auth()->user();
         $task = Task::with('project.members')->findOrFail($validated['task_id']);
 
         // Multi-tenancy check
-        if (!$user->isAdmin() && $user->employee_id && $task->branch_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($task->branch_id)) {
             abort(403, 'Unauthorized access to this task.');
+        }
+
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+            $foreignCount = Employee::withoutGlobalScope('company')
+                ->whereIn('id', $validated['employee_ids'])
+                ->where(function ($q) use ($assignedIds, $subordinateIds) {
+                    $q->whereNotIn('company_id', $assignedIds);
+                    if ($subordinateIds->isNotEmpty()) {
+                        $q->whereNotIn('id', $subordinateIds);
+                    }
+                })
+                ->count();
+            if ($foreignCount > 0) {
+                abort(403, 'Unauthorized. Cannot assign employees from another branch.');
+            }
         }
 
         $assignedCount = 0;
@@ -156,8 +199,16 @@ class TaskAssignmentController extends Controller
         ]);
 
         $user = auth()->user();
-        if ($user->isEmployee() && $assignment->employee_id != $user->employee_id) {
-            abort(403, 'Unauthorized. Employees may only update their own task assignments.');
+        $assignment->loadMissing('employee');
+        $userEmpId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+        $canManage = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('assign-tasks');
+
+        if (!$canManage) {
+            if (!$userEmpId || (int) $assignment->employee_id !== (int) $userEmpId) {
+                abort(403, 'Unauthorized. You may only update your own task assignments.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($assignment->employee?->company_id)) {
+            abort(403, 'Unauthorized access to assignment of another branch.');
         }
 
         if (!$user->isAdmin() && $user->employee_id && $assignment->employee->company_id != $user->employee->company_id) {

@@ -278,18 +278,17 @@ Route::middleware('auth')->group(function () {
     Route::get('offboarding/{offboarding}/exit-interview', [\App\Http\Controllers\OffboardingController::class, 'exitInterview'])->name('offboarding.exit-interview');
     Route::post('offboarding/{offboarding}/exit-interview', [\App\Http\Controllers\OffboardingController::class, 'storeExitInterview'])->name('offboarding.exit-interview.store');
 
-    // Management-only offboarding actions
-    Route::middleware('role:admin,hr,manager')->group(function () {
-        Route::post('offboarding/{offboarding}/approve', [\App\Http\Controllers\OffboardingController::class, 'approve'])->name('offboarding.approve');
-        Route::post('offboarding/{offboarding}/reject', [\App\Http\Controllers\OffboardingController::class, 'reject'])->name('offboarding.reject');
-        Route::post('offboarding/{offboarding}/tasks/{task}', [\App\Http\Controllers\OffboardingController::class, 'updateTask'])->name('offboarding.tasks.update');
-        Route::post('offboarding/{offboarding}/settlement', [\App\Http\Controllers\OffboardingController::class, 'settlementPreview'])->name('offboarding.settlement');
-        Route::post('offboarding/{offboarding}/complete', [\App\Http\Controllers\OffboardingController::class, 'complete'])->name('offboarding.complete');
-        Route::post('offboarding/{offboarding}/unlock', [\App\Http\Controllers\OffboardingController::class, 'unlockProfile'])->name('offboarding.unlock');
-        Route::get('offboarding/{offboarding}/relieving-letter', [\App\Http\Controllers\OffboardingController::class, 'generateRelievingLetter'])->name('offboarding.relieving-letter');
-        Route::get('offboarding/{offboarding}/relieving-letter/preview', [\App\Http\Controllers\OffboardingController::class, 'previewRelievingLetter'])->name('offboarding.relieving-letter.preview');
-        Route::post('offboarding/{offboarding}/relieving-letter/email', [\App\Http\Controllers\OffboardingController::class, 'sendRelievingEmail'])->name('offboarding.relieving-letter.email');
-    });
+    // Offboarding actions (role, permission & branch checks enforced in OffboardingController)
+    Route::post('offboarding/{offboarding}/approve', [\App\Http\Controllers\OffboardingController::class, 'approve'])->name('offboarding.approve');
+    Route::post('offboarding/{offboarding}/reject', [\App\Http\Controllers\OffboardingController::class, 'reject'])->name('offboarding.reject');
+    Route::post('offboarding/{offboarding}/tasks/{task}', [\App\Http\Controllers\OffboardingController::class, 'updateTask'])->name('offboarding.tasks.update');
+    Route::post('offboarding/{offboarding}/proceed-settlement', [\App\Http\Controllers\OffboardingController::class, 'proceedToSettlement'])->name('offboarding.proceed-settlement');
+    Route::post('offboarding/{offboarding}/settlement', [\App\Http\Controllers\OffboardingController::class, 'settlementPreview'])->name('offboarding.settlement');
+    Route::post('offboarding/{offboarding}/complete', [\App\Http\Controllers\OffboardingController::class, 'complete'])->name('offboarding.complete');
+    Route::post('offboarding/{offboarding}/unlock', [\App\Http\Controllers\OffboardingController::class, 'unlockProfile'])->name('offboarding.unlock');
+    Route::get('offboarding/{offboarding}/relieving-letter', [\App\Http\Controllers\OffboardingController::class, 'generateRelievingLetter'])->name('offboarding.relieving-letter');
+    Route::get('offboarding/{offboarding}/relieving-letter/preview', [\App\Http\Controllers\OffboardingController::class, 'previewRelievingLetter'])->name('offboarding.relieving-letter.preview');
+    Route::post('offboarding/{offboarding}/relieving-letter/email', [\App\Http\Controllers\OffboardingController::class, 'sendRelievingEmail'])->name('offboarding.relieving-letter.email');
 
 
     // Training Sessions

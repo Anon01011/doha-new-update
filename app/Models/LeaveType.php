@@ -50,20 +50,26 @@ class LeaveType extends Model
     protected static function booted()
     {
         static::addGlobalScope('company', function ($query) {
-            $user = auth()->user();
-            if ($user) {
-                $companyId = $user->company_id;
-                if (!$companyId && $user->employee_id && $user->employee) {
-                    $companyId = $user->employee->company_id;
-                }
+            if (app()->runningInConsole() || !\Illuminate\Support\Facades\Auth::hasUser()) {
+                return;
+            }
 
-                if ($companyId) {
-                    // Allow leave types belonging to the user's company OR global leave types (null company_id)
-                    $query->where(function ($q) use ($companyId) {
-                        $q->where('leave_types.company_id', $companyId)
-                            ->orWhereNull('leave_types.company_id');
-                    });
-                }
+            $user = \Illuminate\Support\Facades\Auth::user();
+            if (!$user || $user->isAdmin()) {
+                return;
+            }
+
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+
+            if ($assignedCompanyIds->isNotEmpty()) {
+                // Allow leave types belonging to the user's assigned companies OR global leave types (null company_id)
+                $query->where(function ($q) use ($assignedCompanyIds) {
+                    $q->whereIn('leave_types.company_id', $assignedCompanyIds)
+                        ->orWhereNull('leave_types.company_id');
+                });
+            } else {
+                // Non-admin without assigned company may only see global leave types
+                $query->whereNull('leave_types.company_id');
             }
         });
     }

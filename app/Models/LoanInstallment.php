@@ -27,6 +27,20 @@ class LoanInstallment extends Model
         'late_fee' => 'decimal:2',
     ];
 
+    protected static function booted()
+    {
+        static::addGlobalScope('loan_company', function ($query) {
+            if (app()->runningInConsole() || !\Illuminate\Support\Facades\Auth::hasUser()) {
+                return;
+            }
+
+            $user = \Illuminate\Support\Facades\Auth::user();
+            if ($user && !$user->isAdmin()) {
+                $query->whereHas('loan');
+            }
+        });
+    }
+
     public function loan()
     {
         return $this->belongsTo(Loan::class);

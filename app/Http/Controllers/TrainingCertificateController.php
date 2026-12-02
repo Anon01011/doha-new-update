@@ -11,16 +11,16 @@ class TrainingCertificateController extends Controller
 {
     public function show(TrainingCertificate $certificate)
     {
-        // Verify access
         $user = auth()->user();
-        $userCompanyId = $user->company_id ?: $user->employee?->company_id;
+        $canViewBranch = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-trainings') || $user->hasPermission('view-trainings');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
 
-        if ($user->isEmployee()) {
-            if ($certificate->employee_id !== $user->employee_id) {
+        if (!$canViewBranch) {
+            if (!$empId || (int) $certificate->employee_id !== (int) $empId) {
                 abort(403, 'Unauthorized access.');
             }
-        } elseif (!$user->isAdmin()) {
-            if ($userCompanyId && $certificate->company_id !== $userCompanyId) {
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($certificate->company_id)) {
+            if (!$empId || (int) $certificate->employee_id !== (int) $empId) {
                 abort(403, 'Unauthorized access.');
             }
         }
@@ -33,14 +33,18 @@ class TrainingCertificateController extends Controller
     public function generate(Request $request, TrainingAssignment $assignment)
     {
         $user = auth()->user();
-        $userCompanyId = $user->company_id ?: $user->employee?->company_id;
+        $canManage = $user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-trainings');
+        $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
 
-        // Allow if admin/manager OR if employee generating their *own* certificate
-        // but only if training is completed (checked below)
-        if ($user->isEmployee() && $assignment->employee_id !== $user->employee_id) {
-            abort(403, 'Unauthorized access.');
-        } elseif (!$user->isAdmin() && $userCompanyId && $assignment->company_id && $assignment->company_id !== $userCompanyId) {
-            abort(403, 'Unauthorized access.');
+        // Allow if admin/manager for the branch OR if employee generating their own certificate once completed
+        if (!$canManage) {
+            if (!$empId || (int) $assignment->employee_id !== (int) $empId) {
+                abort(403, 'Unauthorized access.');
+            }
+        } elseif (!$user->isAdmin() && !$user->canAccessCompany($assignment->company_id)) {
+            if (!$empId || (int) $assignment->employee_id !== (int) $empId) {
+                abort(403, 'Unauthorized access.');
+            }
         }
 
         if ($assignment->status !== 'completed') {

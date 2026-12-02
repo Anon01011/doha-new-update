@@ -25,12 +25,35 @@ class EmployeeAuthorizationService
      */
     protected static array $subordinatesCache = [];
 
+    protected static ?int $cachedAppObjectId = null;
+    protected static ?int $cachedRequestObjectId = null;
+
+    /**
+     * Reset request-level caches whenever the Laravel app or HTTP request changes
+     * (prevents stale state across PHPUnit tests, queue jobs, and worker requests).
+     */
+    protected static function ensureFreshRequestCache(): void
+    {
+        $app = function_exists('app') ? app() : null;
+        $appId = is_object($app) ? spl_object_id($app) : null;
+        $reqObj = ($app && method_exists($app, 'bound') && $app->bound('request')) ? $app->make('request') : null;
+        $reqId = is_object($reqObj) ? spl_object_id($reqObj) : null;
+
+        if ($appId !== self::$cachedAppObjectId || $reqId !== self::$cachedRequestObjectId) {
+            self::clearCache();
+            self::$cachedAppObjectId = $appId;
+            self::$cachedRequestObjectId = $reqId;
+        }
+    }
+
     /**
      * Resolve the primary Employee ID associated with a User.
      * Uses direct database query to prevent triggering Eloquent global scopes.
      */
     public static function getEmployeeIdForUser(User|int|null $user): ?int
     {
+        self::ensureFreshRequestCache();
+
         if (!$user) {
             return null;
         }
@@ -87,6 +110,8 @@ class EmployeeAuthorizationService
      */
     public static function getSubordinateEmployeeIds(User|int|null $user, bool $recursive = true): Collection
     {
+        self::ensureFreshRequestCache();
+
         $empId = self::getEmployeeIdForUser($user);
         $userId = $user instanceof User ? $user->id : (is_numeric($user) ? (int) $user : null);
         $userName = $user instanceof User ? $user->name : ($userId ? DB::table('users')->where('id', $userId)->value('name') : null);

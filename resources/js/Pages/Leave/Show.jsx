@@ -9,7 +9,14 @@ import SecondaryButton from '@/Components/SecondaryButton';
 import Lightbox from '@/Components/Lightbox';
 import { formatDate } from '@/helpers/dateHelpers';
 
-export default function Show({ leaveRequest, userRole = 'employee' }) {
+export default function Show({ leaveRequest, userRole = 'employee', approvalState = null }) {
+    const canApprove = approvalState ? Boolean(approvalState.can_approve) : (leaveRequest.status === 'pending' && userRole !== 'employee');
+    const canReject = approvalState ? Boolean(approvalState.can_reject) : canApprove;
+    const approveBtnLabel = approvalState?.can_approve_l1
+        ? 'Approve (Level 1 · Manager)'
+        : approvalState?.can_approve_l2
+            ? 'Final Approve (Branch HR)'
+            : 'Approve';
     const [showApproveModal, setShowApproveModal] = useState(false);
     const [showRejectModal, setShowRejectModal] = useState(false);
     const [approvalRemarks, setApprovalRemarks] = useState('');
@@ -118,24 +125,33 @@ export default function Show({ leaveRequest, userRole = 'employee' }) {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-3 relative z-10 w-full sm:w-auto">
-                         {leaveRequest.status === 'pending' && userRole !== 'employee' && (
+                    <div className="flex items-center gap-3 relative z-10 w-full sm:w-auto flex-wrap justify-end">
+                         {(canApprove || canReject) && leaveRequest.status === 'pending' && (
                             <div className="flex items-center gap-2 w-full sm:w-auto">
-                                <button
-                                    onClick={() => setShowApproveModal(true)}
-                                    className="flex-1 sm:flex-none px-6 py-2.5 bg-emerald-600 text-white rounded-xl text-[10px] font-normal hover:bg-emerald-700 shadow-lg shadow-emerald-200 transition-all active:scale-95 flex items-center justify-center gap-2"
-                                >
-                                    <FaCheck size={10} />
-                                    Approve
-                                </button>
-                                <button
-                                    onClick={() => setShowRejectModal(true)}
-                                    className="flex-1 sm:flex-none px-6 py-2.5 bg-rose-600 text-white rounded-xl text-[10px] font-normal hover:bg-rose-700 shadow-lg shadow-rose-200 transition-all active:scale-95 flex items-center justify-center gap-2"
-                                >
-                                    <FaTimes size={10} />
-                                    Reject
-                                </button>
+                                {canApprove && (
+                                    <button
+                                        onClick={() => setShowApproveModal(true)}
+                                        className="flex-1 sm:flex-none px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-[10px] font-medium hover:bg-emerald-700 shadow-lg shadow-emerald-200 transition-all active:scale-95 flex items-center justify-center gap-2"
+                                    >
+                                        <FaCheck size={10} />
+                                        {approveBtnLabel}
+                                    </button>
+                                )}
+                                {canReject && (
+                                    <button
+                                        onClick={() => setShowRejectModal(true)}
+                                        className="flex-1 sm:flex-none px-5 py-2.5 bg-rose-600 text-white rounded-xl text-[10px] font-medium hover:bg-rose-700 shadow-lg shadow-rose-200 transition-all active:scale-95 flex items-center justify-center gap-2"
+                                    >
+                                        <FaTimes size={10} />
+                                        Reject
+                                    </button>
+                                )}
                             </div>
+                        )}
+                        {approvalState?.blocked_reason && leaveRequest.status === 'pending' && (
+                            <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-medium">
+                                {approvalState.blocked_reason}
+                            </span>
                         )}
                          {leaveRequest.status === 'pending' && userRole === 'employee' && (
                             <Link
@@ -281,32 +297,40 @@ export default function Show({ leaveRequest, userRole = 'employee' }) {
 
                                   <div className="relative pl-12 group/step">
                                     <div className={`absolute left-2 top-1 w-4 h-4 rounded-full border-4 border-white shadow-sm ring-2 transition-all group-hover:scale-125 ${
-                                        leaveRequest.manager_approval_status === 'approved' ? 'bg-emerald-500 ring-emerald-100' : 
+                                        leaveRequest.manager_approval_status === 'approved' ? 'bg-emerald-500 ring-emerald-100' :
+                                        leaveRequest.manager_approval_status === 'not_required' ? 'bg-slate-400 ring-slate-100' :
                                         leaveRequest.manager_approval_status === 'rejected' ? 'bg-rose-500 ring-rose-100' : 'bg-amber-500 ring-amber-100'
                                     }`}></div>
                                     <div>
-                                        <p className="text-[10px] font-normal text-slate-400 mb-1">Manager Approval</p>
+                                        <p className="text-[10px] font-normal text-slate-400 mb-1">Level 1 — Manager Approval</p>
                                         <p className="text-sm font-normal text-slate-900 leading-none mb-1">
-                                            Status: <span>{leaveRequest.manager_approval_status.charAt(0).toUpperCase() + leaveRequest.manager_approval_status.slice(1).toLowerCase()}</span>
+                                            Status: <span>{leaveRequest.manager_approval_status === 'not_required' ? 'Not Required (Single-Level / Direct to HR)' : (leaveRequest.manager_approval_status.charAt(0).toUpperCase() + leaveRequest.manager_approval_status.slice(1).toLowerCase())}</span>
                                         </p>
-                                        {leaveRequest.manager_id && (
-                                            <p className="text-[10px] font-normal text-slate-500 mt-1">Reviewed by: {leaveRequest.manager?.name}</p>
+                                        {(leaveRequest.manager_approver?.name || leaveRequest.manager?.name) && (
+                                            <p className="text-[10px] font-normal text-slate-500 mt-1">
+                                                {leaveRequest.manager_approval_status === 'approved' ? 'Approved by: ' : 'Assigned / Reviewed by: '}
+                                                {leaveRequest.manager_approver?.name || leaveRequest.manager?.name}
+                                                {leaveRequest.manager_approved_at ? ` · ${formatDate(leaveRequest.manager_approved_at)}` : ''}
+                                            </p>
                                         )}
                                     </div>
                                 </div>
 
                                   <div className="relative pl-12 group/step">
                                     <div className={`absolute left-2 top-1 w-4 h-4 rounded-full border-4 border-white shadow-sm ring-2 transition-all group-hover:scale-125 ${
-                                        leaveRequest.hr_approval_status === 'approved' ? 'bg-emerald-500 ring-emerald-100' : 
+                                        leaveRequest.hr_approval_status === 'approved' ? 'bg-emerald-500 ring-emerald-100' :
                                         leaveRequest.hr_approval_status === 'rejected' ? 'bg-rose-500 ring-rose-100' : 'bg-slate-200 ring-slate-100'
                                     }`}></div>
                                     <div>
-                                        <p className="text-[10px] font-normal text-slate-400 mb-1">HR Approval</p>
+                                        <p className="text-[10px] font-normal text-slate-400 mb-1">Level 2 — Branch HR Final Approval</p>
                                         <p className="text-sm font-normal text-slate-900 leading-none mb-1">
-                                            Status: <span>{leaveRequest.hr_approval_status.charAt(0).toUpperCase() + leaveRequest.hr_approval_status.slice(1).toLowerCase()}</span>
+                                            Status: <span>{(leaveRequest.hr_approval_status || 'pending').charAt(0).toUpperCase() + (leaveRequest.hr_approval_status || 'pending').slice(1).toLowerCase()}</span>
                                         </p>
-                                        {leaveRequest.hr_id && (
-                                            <p className="text-[10px] font-normal text-slate-500 mt-1">Reviewed by: {leaveRequest.hr?.name}</p>
+                                        {(leaveRequest.hr_approver?.name || leaveRequest.approver?.name) && (
+                                            <p className="text-[10px] font-normal text-slate-500 mt-1">
+                                                Finalized by: {leaveRequest.hr_approver?.name || leaveRequest.approver?.name}
+                                                {(leaveRequest.hr_approved_at || leaveRequest.approved_at) ? ` · ${formatDate(leaveRequest.hr_approved_at || leaveRequest.approved_at)}` : ''}
+                                            </p>
                                         )}
                                     </div>
                                 </div>

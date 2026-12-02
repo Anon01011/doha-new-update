@@ -51,8 +51,8 @@
         <tbody>
             @foreach($leaveRequests as $request)
             <tr>
-                <td>{{ $request->employee->name }}</td>
-                <td>{{ $request->leaveType->name }}</td>
+                <td>{{ $request->employee?->name ?? 'Unknown' }}</td>
+                <td>{{ $request->leaveType?->name ?? '-' }}</td>
                 <td>{{ \Carbon\Carbon::parse($request->start_date)->format('d M Y') }}</td>
                 <td>{{ \Carbon\Carbon::parse($request->end_date)->format('d M Y') }}</td>
                 <td class="text-right">{{ $request->days_requested }}</td>

@@ -155,8 +155,8 @@
     <div class="footer">
         <div>For <strong>{{ $company->name ?? 'Organization HR' }}</strong>,</div>
         <div class="signature-line"></div>
-        <div class="signatory-title">Authorized Signatory</div>
-        <div style="font-size: 11px; color: #64748b;">Human Resources &amp; People Operations</div>
+        <div class="signatory-title">{{ $signatoryName ?? 'Authorized Signatory' }}</div>
+        <div style="font-size: 11px; color: #64748b;">{{ $signatoryTitle ?? 'Human Resources & People Operations' }}</div>
     </div>
 </body>
 </html>

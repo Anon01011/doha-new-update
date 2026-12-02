@@ -597,24 +597,16 @@ class EmployeeController extends Controller
      */
     public function show(Employee $employee)
     {
-        // Canonical redirect: if accessed via raw database ID in URL (e.g. /employees/45), redirect to canonical slug URL
-        if (is_numeric(request()->segment(2)) && !empty($employee->slug)) {
-            return redirect()->route('employees.show', $employee);
-        }
-
         $user = auth()->user();
 
-        // Multi-tenancy check: BelongsToCompany handles global filtering.
-        // Plain employees can view their own profile or their reporting subordinates.
-        if ($user->isEmployee() && (int) $user->employee_id !== (int) $employee->id) {
-            if (!$user->isReportingManagerFor($employee) && !$user->canManageEmployee($employee, 'view')) {
-                abort(403, 'Unauthorized access.');
-            }
-        }
+        $isSelf = $user->employee_id && (int) $user->employee_id === (int) $employee->id;
 
-        // Non-employees with no view permission also denied unless they are the reporting manager
-        if (!$user->isEmployee() && !$user->isAdmin() && !$user->hasPermission('view-employees')) {
-            if (!$user->isReportingManagerFor($employee)) {
+        if (!$user->isAdmin() && !$isSelf) {
+            if ($user->hasPermission('view-employees') || $user->isHR()) {
+                if (!$user->canManageEmployee($employee, 'view') && !$user->canAccessCompany($employee->company_id)) {
+                    abort(403, 'Unauthorized access.');
+                }
+            } elseif (!$user->isReportingManagerFor($employee)) {
                 abort(403, 'Unauthorized access.');
             }
         }
@@ -773,14 +765,18 @@ class EmployeeController extends Controller
      */
     public function edit(Employee $employee)
     {
-        // Canonical redirect: if accessed via raw database ID in URL, redirect to canonical slug URL
-        if (is_numeric(request()->segment(2)) && !empty($employee->slug)) {
-            return redirect()->route('employees.edit', $employee);
-        }
-
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->hasPermission('edit-employees')) {
             abort(403, 'Unauthorized. You do not have permission to edit employees.');
+        }
+
+        if (!$user->isAdmin() && !$user->canManageEmployee($employee, 'edit') && !$user->canAccessCompany($employee->company_id)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
+        }
+
+        // Canonical redirect after authorization: redirect numeric ID to canonical slug URL
+        if (is_numeric(request()->segment(2)) && !empty($employee->slug)) {
+            return redirect()->route('employees.edit', $employee);
         }
 
         $employee->load(['salaryStructures.component', 'weeklyOffs', 'user.roles', 'companies', 'departments']);
@@ -890,6 +886,10 @@ class EmployeeController extends Controller
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->hasPermission('edit-employees')) {
             abort(403, 'Unauthorized. You do not have permission to edit employees.');
+        }
+
+        if (!$user->isAdmin() && !$user->canManageEmployee($employee, 'edit') && !$user->canAccessCompany($employee->company_id)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
         }
 
         $validated = $request->validated();
@@ -1386,6 +1386,10 @@ class EmployeeController extends Controller
             abort(403, 'Unauthorized. You do not have permission to approve employees.');
         }
 
+        if (!$user->isAdmin() && !$user->canManageEmployee($employee, 'edit') && !$user->canAccessCompany($employee->company_id)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
+        }
+
         try {
             $employee->update(['manual_status' => 'active']);
             \Log::info('Employee approved:', ['id' => $employee->id, 'name' => $employee->name, 'approved_by' => $user->id]);
@@ -1404,6 +1408,10 @@ class EmployeeController extends Controller
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->hasPermission('delete-employees')) {
             abort(403, 'Unauthorized. You do not have permission to delete employees.');
+        }
+
+        if (!$user->isAdmin() && !$user->canManageEmployee($employee, 'delete') && !$user->canAccessCompany($employee->company_id)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
         }
 
         // Check if employee has any related transactional records
@@ -1436,7 +1444,7 @@ class EmployeeController extends Controller
         DB::beginTransaction();
         try {
             // Delete associated stored files
-            $filesToDelete = [
+            $rawFileFields = [
                 $employee->employee_image,
                 $employee->agreement_doc,
                 $employee->resume_doc,
@@ -1444,10 +1452,22 @@ class EmployeeController extends Controller
                 $employee->passport_file_path,
                 $employee->qid_file_path,
                 $employee->food_handler_file_path,
+                $employee->aadhar_file_path,
+                $employee->health_card_file_path,
+                $employee->pan_file_path,
+                $employee->education_doc_path,
+                $employee->relieving_doc_path,
+                $employee->bank_doc_path,
             ];
-            foreach ($filesToDelete as $filePath) {
-                if ($filePath && Storage::disk('public')->exists($filePath)) {
-                    Storage::disk('public')->delete($filePath);
+            foreach ($rawFileFields as $rawPath) {
+                if (!$rawPath) {
+                    continue;
+                }
+                foreach (explode(',', $rawPath) as $singlePath) {
+                    $filePath = trim($singlePath);
+                    if ($filePath && Storage::disk('public')->exists($filePath)) {
+                        Storage::disk('public')->delete($filePath);
+                    }
                 }
             }
 
@@ -1481,10 +1501,17 @@ class EmployeeController extends Controller
         try {
             $companyId = $request->input('company_id');
             $user = auth()->user();
+            if (!$user) {
+                return response()->json(['error' => 'Unauthenticated.'], 401);
+            }
 
-            // Multi-tenancy scoping: If user is scoped to a branch (and not admin), they can only fetch from their branch
-            if (!$user->isAdmin() && $user && $user->employee_id) {
-                $companyId = $user->employee->company_id;
+            // Multi-tenancy scoping: non-admins are restricted to their assigned branches
+            if (!$user->isAdmin()) {
+                $assignedCompanyIds = $user->getAssignedCompanyIds();
+                if ($companyId && !$assignedCompanyIds->contains((int) $companyId)) {
+                    abort(403, 'Unauthorized access to another branch.');
+                }
+                $companyId = $companyId ?: $assignedCompanyIds->first();
             }
 
             if (!$companyId) {
@@ -1492,6 +1519,8 @@ class EmployeeController extends Controller
             }
             $employees = Employee::where('company_id', $companyId)->orderBy('name')->get();
             return response()->json(['employees' => $employees]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
         } catch (\Throwable $e) {
             \Log::error('Error in getByCompany:', ['error' => $e->getMessage()]);
             return response()->json(['error' => 'Failed to load employees.', 'employees' => []], 500);
@@ -1509,26 +1538,53 @@ class EmployeeController extends Controller
                 return response()->json(['error' => 'Unauthenticated.'], 401);
             }
 
-            $companyIds = array_filter((array) ($request->input('company_ids') ?: ($request->input('company_id') ? [$request->input('company_id')] : [])));
-            $departmentIds = array_filter((array) ($request->input('department_ids') ?: ($request->input('department_id') ? [$request->input('department_id')] : [])));
+            $canQueryEmployees = $user->isAdmin()
+                || $user->isHR()
+                || $user->isManager()
+                || $user->hasPermission('create-employees')
+                || $user->hasPermission('edit-employees')
+                || $user->hasPermission('view-employees')
+                || $user->hasPermission('create-evaluations');
 
-            // Multi-tenancy check: non-admins without employee management permissions are restricted to their assigned branches
-            if (!$user->isAdmin() && !$user->hasPermission('create-employees') && !$user->hasPermission('edit-employees') && !$user->hasPermission('view-employees')) {
-                $assignedCompanyIds = $user->getAssignedCompanyIds();
-                if ($assignedCompanyIds->isNotEmpty() && !empty($companyIds)) {
+            if (!$canQueryEmployees) {
+                abort(403, 'Unauthorized access to employee directory.');
+            }
+
+            $companyIds = array_values(array_filter(array_map('intval', (array) ($request->input('company_ids') ?: ($request->input('company_id') ? [$request->input('company_id')] : [])))));
+            $departmentIds = array_values(array_filter(array_map('intval', (array) ($request->input('department_ids') ?: ($request->input('department_id') ? [$request->input('department_id')] : [])))));
+
+            $assignedCompanyIds = $user->isAdmin() ? collect() : $user->getAssignedCompanyIds();
+            $canQueryCrossBranchManagers = $user->isAdmin()
+                || $user->hasPermission('create-employees')
+                || $user->hasPermission('edit-employees')
+                || $user->hasPermission('view-employees');
+
+            // Non-admins without cross-branch employee permissions cannot query foreign companies
+            if (!$canQueryCrossBranchManagers) {
+                if ($assignedCompanyIds->isEmpty()) {
+                    abort(403, 'Unauthorized. No assigned branch.');
+                }
+                if (!empty($companyIds)) {
                     $hasUnauthorized = collect($companyIds)->some(fn($id) => !$assignedCompanyIds->contains((int)$id));
                     if ($hasUnauthorized) {
                         abort(403, 'Unauthorized access to another branch employees.');
                     }
+                } else {
+                    $companyIds = $assignedCompanyIds->all();
                 }
             }
 
+            $scopedCompanyIds = $user->isAdmin()
+                ? $companyIds
+                : (!empty($companyIds) ? array_values(array_intersect($companyIds, $assignedCompanyIds->all())) : $assignedCompanyIds->all());
+
             $departmentEmployees = collect();
-            if (!empty($departmentIds)) {
+            if (!empty($departmentIds) && ($user->isAdmin() || !empty($scopedCompanyIds))) {
                 $departmentEmployees = Employee::withoutGlobalScope('company')
                     ->with(['company:id,name', 'department:id,name'])
                     ->whereIn('department_id', $departmentIds)
-                    ->when(!empty($companyIds), fn ($q) => $q->whereIn('company_id', $companyIds))
+                    ->when($user->isAdmin() && !empty($companyIds), fn ($q) => $q->whereIn('company_id', $companyIds))
+                    ->when(!$user->isAdmin(), fn ($q) => $q->whereIn('company_id', $scopedCompanyIds))
                     ->active()
                     ->orderBy('name')
                     ->get(['id', 'name', 'designation', 'company_id', 'department_id', 'role']);
@@ -1536,28 +1592,34 @@ class EmployeeController extends Controller
 
             $branchEmployees = collect();
             if (!empty($companyIds)) {
-                $branchEmployees = Employee::withoutGlobalScope('company')
+                $rawBranchEmployees = Employee::withoutGlobalScope('company')
                     ->with(['company:id,name', 'department:id,name'])
                     ->whereIn('company_id', $companyIds)
                     ->active()
                     ->orderBy('name')
                     ->get(['id', 'name', 'designation', 'company_id', 'department_id', 'role']);
-            }
 
-            $branchManagers = $branchEmployees->filter(function ($emp) {
-                $desig = strtolower($emp->designation ?? '');
-                $role = strtolower($emp->role ?? '');
-                return str_contains($desig, 'manager')
-                    || str_contains($desig, 'lead')
-                    || str_contains($desig, 'head')
-                    || str_contains($desig, 'director')
-                    || str_contains($desig, 'supervisor')
-                    || str_contains($desig, 'hr')
-                    || in_array($role, ['manager', 'hr', 'admin', 'branch-manager'], true);
-            })->values();
+                $branchEmployees = $user->isAdmin()
+                    ? $rawBranchEmployees
+                    : $rawBranchEmployees->filter(fn($emp) => $assignedCompanyIds->contains((int) $emp->company_id))->values();
 
-            if ($branchManagers->isEmpty()) {
-                $branchManagers = $branchEmployees;
+                $branchManagers = $rawBranchEmployees->filter(function ($emp) {
+                    $desig = strtolower($emp->designation ?? '');
+                    $role = strtolower($emp->role ?? '');
+                    return str_contains($desig, 'manager')
+                        || str_contains($desig, 'lead')
+                        || str_contains($desig, 'head')
+                        || str_contains($desig, 'director')
+                        || str_contains($desig, 'supervisor')
+                        || str_contains($desig, 'hr')
+                        || in_array($role, ['manager', 'hr', 'admin', 'branch-manager'], true);
+                })->values();
+
+                if ($branchManagers->isEmpty() && $branchEmployees->isNotEmpty()) {
+                    $branchManagers = $branchEmployees;
+                }
+            } else {
+                $branchManagers = collect();
             }
 
             return response()->json([
@@ -1566,6 +1628,8 @@ class EmployeeController extends Controller
                 'branch_employees' => $branchEmployees,
                 'branch_managers' => $branchManagers,
             ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
         } catch (\Throwable $e) {
             \Log::error('Error in getByDepartment:', ['error' => $e->getMessage()]);
             return response()->json([
@@ -1864,6 +1928,9 @@ class EmployeeController extends Controller
             DB::commit();
 
             return back()->with('success', count($validated['employee_ids']) . ' employees transferred successfully.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Throwable $e) {
             DB::rollBack();
             \Log::error('Error generating bulk transfer:', ['error' => $e->getMessage()]);
@@ -1885,8 +1952,18 @@ class EmployeeController extends Controller
             $query = Employee::with(['company', 'department', 'user.roles']);
 
             // Multi-tenancy scoping
-            if (!$user->isAdmin() && $user->employee_id && $user->employee) {
-                $query->where('company_id', $user->employee->company_id);
+            if (!$user->isAdmin()) {
+                $assignedCompanyIds = $user->getAssignedCompanyIds();
+                if ($request->filled('company_id')) {
+                    if (!$assignedCompanyIds->contains((int) $request->company_id)) {
+                        abort(403, 'Unauthorized.');
+                    }
+                    $query->where('company_id', $request->company_id);
+                } elseif ($assignedCompanyIds->isNotEmpty()) {
+                    $query->whereIn('company_id', $assignedCompanyIds);
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
             } elseif ($request->has('company_id') && $request->company_id) {
                 $query->where('company_id', $request->company_id);
             }
@@ -2629,8 +2706,12 @@ class EmployeeController extends Controller
     public function unlockProfile(Request $request, Employee $employee)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !in_array($user->role, ['admin', 'hr'])) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('edit-employees')) {
             abort(403, 'Unauthorized. Only HR or Administrator can unlock an employee profile.');
+        }
+
+        if (!$user->isAdmin() && !$user->canManageEmployee($employee, 'edit') && !$user->canAccessCompany($employee->company_id)) {
+            abort(403, 'Unauthorized. Employee does not belong to your assigned branch.');
         }
 
         DB::transaction(function () use ($employee) {

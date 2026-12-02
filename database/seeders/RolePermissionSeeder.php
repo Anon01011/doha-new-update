@@ -91,6 +91,8 @@ class RolePermissionSeeder extends Seeder
             ['name' => 'View Leave Requests', 'slug' => 'view-leave-requests', 'module' => 'leave', 'description' => 'Can view leave requests'],
             ['name' => 'Create Leave Requests', 'slug' => 'create-leave-requests', 'module' => 'leave', 'description' => 'Can create leave requests'],
             ['name' => 'Approve Leave Requests', 'slug' => 'approve-leave-requests', 'module' => 'leave', 'description' => 'Can approve leave requests'],
+            ['name' => 'Approve Leave Requests (Level 1 / Manager)', 'slug' => 'approve-leave-manager', 'module' => 'leave', 'description' => 'Can perform Level 1 (Manager) approval for branch or direct-report leave requests'],
+            ['name' => 'Approve Leave Requests (Level 2 / HR Final)', 'slug' => 'approve-leave-hr', 'module' => 'leave', 'description' => 'Can perform Level 2 (Branch HR / Final) approval for branch leave requests'],
             ['name' => 'Reject Leave Requests', 'slug' => 'reject-leave-requests', 'module' => 'leave', 'description' => 'Can reject leave requests'],
             ['name' => 'Manage Leave Types', 'slug' => 'manage-leave-types', 'module' => 'leave', 'description' => 'Can manage leave types'],
 
@@ -232,6 +234,7 @@ class RolePermissionSeeder extends Seeder
                 'view-live-attendance',
                 'view-leave-requests',
                 'approve-leave-requests',
+                'approve-leave-manager',
                 'reject-leave-requests',
                 'view-shift-rosters',
                 'create-shift-rosters',

@@ -133,7 +133,7 @@ class EmployeeDashboardController extends Controller
             ->count();
         $totalClaimedAmount = (float) ExpenseClaim::where('employee_id', $employee->id)->sum('amount');
         $totalReimbursedAmount = (float) ExpenseClaim::where('employee_id', $employee->id)
-            ->where('status', 'paid')
+            ->where('reimbursement_status', 'paid')
             ->sum('amount');
         $recentExpenses = ExpenseClaim::with('category')
             ->where('employee_id', $employee->id)

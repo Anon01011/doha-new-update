@@ -261,8 +261,8 @@
                 <td style="width: 35%; text-align: right;">
                     <div style="font-size: 10px; color: #475569;">Approved for Discharge:</div>
                     <div class="sign-line" style="margin-left: auto;"></div>
-                    <div style="font-weight: bold; font-size: 11px;">Director of Human Resources</div>
-                    <div style="font-size: 9.5px; color: #64748b;">Executive Management Board</div>
+                    <div style="font-weight: bold; font-size: 11px;">{{ $signatoryName ?? 'Director of Human Resources' }}</div>
+                    <div style="font-size: 9.5px; color: #64748b;">{{ $signatoryTitle ?? 'Executive Management Board' }}</div>
                 </td>
             </tr>
         </table>

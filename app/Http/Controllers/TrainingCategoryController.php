@@ -19,15 +19,20 @@ class TrainingCategoryController extends Controller
         }
 
         // Otherwise return the management view (Admin/HR/Manager only)
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
             abort(403, 'Unauthorized access.');
         }
 
         $query = TrainingCategory::query();
 
         // Filter by company for multi-tenancy
-        if (!$user->isAdmin() && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('company_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif ($user->isAdmin() && $request->has('company_id')) {
             $query->where('company_id', $request->input('company_id'));
         }
@@ -49,7 +54,7 @@ class TrainingCategoryController extends Controller
     public function store(Request $request)
     {
         $user = auth()->user();
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -59,7 +64,19 @@ class TrainingCategoryController extends Controller
             'color_code' => 'nullable|string|max:7',
         ]);
 
-        $validated['company_id'] = (!$user->isAdmin() && $user->employee_id) ? $user->employee->company_id : ($request->input('company_id') ?? 1);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isEmpty()) {
+                abort(403, 'Unauthorized. No branch assigned.');
+            }
+            $requestedCompanyId = $request->input('company_id');
+            if ($requestedCompanyId && !$assignedIds->contains((int) $requestedCompanyId)) {
+                abort(403, 'Unauthorized access to another branch.');
+            }
+            $validated['company_id'] = $requestedCompanyId ? (int) $requestedCompanyId : $assignedIds->first();
+        } else {
+            $validated['company_id'] = $request->input('company_id') ?? (\App\Models\Company::value('id') ?? 1);
+        }
         $validated['is_active'] = true;
 
         $category = TrainingCategory::create($validated);
@@ -78,7 +95,7 @@ class TrainingCategoryController extends Controller
     public function update(Request $request, TrainingCategory $trainingCategory)
     {
         $user = auth()->user();
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -89,7 +106,7 @@ class TrainingCategoryController extends Controller
             'is_active' => 'boolean',
         ]);
 
-        if (!$user->isAdmin() && $user->employee_id && $trainingCategory->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($trainingCategory->company_id)) {
             abort(403, 'Unauthorized access.');
         }
         $trainingCategory->update($validated);
@@ -100,11 +117,11 @@ class TrainingCategoryController extends Controller
     public function destroy(TrainingCategory $trainingCategory)
     {
         $user = auth()->user();
-        if ($user->isEmployee()) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->isManager() && !$user->hasPermission('manage-trainings')) {
             abort(403, 'Unauthorized access.');
         }
 
-        if (!$user->isAdmin() && $user->employee_id && $trainingCategory->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($trainingCategory->company_id)) {
             abort(403, 'Unauthorized access.');
         }
         $trainingCategory->delete();

@@ -161,13 +161,16 @@ class ReportController extends Controller
         }
 
         $companyIds = [];
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $companyIds = [$companyId];
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -211,9 +214,9 @@ class ReportController extends Controller
 
         $departments = !empty($companyIds)
             ? Department::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-            : ($user->role === 'admin'
+            : ($user->isAdmin()
                 ? Department::orderBy('name')->get(['id', 'name', 'company_id'])
-                : Department::where('company_id', $user->employee->company_id)->orderBy('name')->get(['id', 'name', 'company_id'])
+                : collect()
             );
 
         return Inertia::render('Reports/Salary', [
@@ -224,13 +227,13 @@ class ReportController extends Controller
             'companyId' => $companyId,
             'departmentId' => $departmentId,
             'employeeId' => $employeeId,
-            'companies' => $user->role === 'admin' ? Company::orderBy('name')->get(['id', 'name']) : [],
+            'companies' => $user->isAdmin() ? Company::orderBy('name')->get(['id', 'name']) : [],
             'departments' => $departments,
             'employees' => !empty($companyIds)
                 ? Employee::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-                : ($user->role === 'admin'
-                    ? []
-                    : Employee::where('company_id', $user->employee->company_id)->orderBy('name')->get(['id', 'name', 'company_id'])
+                : ($user->isAdmin()
+                    ? Employee::orderBy('name')->get(['id', 'name', 'company_id'])
+                    : collect()
                 ),
         ]);
     }
@@ -246,13 +249,16 @@ class ReportController extends Controller
         $query = Loan::with(['employee']);
 
         $companyIds = [];
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $companyIds = [$companyId];
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -297,12 +303,12 @@ class ReportController extends Controller
             'loanType' => $loanType,
             'companyId' => $companyId,
             'employeeId' => $employeeId,
-            'companies' => $user->role === 'admin' ? Company::orderBy('name')->get(['id', 'name']) : [],
+            'companies' => $user->isAdmin() ? Company::orderBy('name')->get(['id', 'name']) : [],
             'employees' => !empty($companyIds)
                 ? Employee::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-                : ($user->role === 'admin'
-                    ? []
-                    : Employee::where('company_id', $user->employee->company_id)->orderBy('name')->get(['id', 'name', 'company_id'])
+                : ($user->isAdmin()
+                    ? Employee::orderBy('name')->get(['id', 'name', 'company_id'])
+                    : collect()
                 ),
         ]);
     }
@@ -315,8 +321,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Training::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('company_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -355,8 +366,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Task::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('branch_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('branch_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -576,8 +592,8 @@ class ReportController extends Controller
     {
         $user = auth()->user();
 
-        if ($user && !$user->isAdmin() && $user->employee_id && $user->employee) {
-            return $user->employee->company_id;
+        if ($user && !$user->isAdmin()) {
+            return $user->getAssignedCompanyIds()->first();
         }
 
         if (! empty($companyId)) {
@@ -590,6 +606,34 @@ class ReportController extends Controller
         }
 
         return $user && $user->company_id ? $user->company_id : null;
+    }
+
+    /**
+     * Sanitize spreadsheet cells against formula injection (=, +, -, @, tab, CR)
+     * across all worksheets and stream the workbook cleanly as an HTTP download.
+     */
+    private function downloadSpreadsheetResponse(Spreadsheet $spreadsheet, string $fileName)
+    {
+        foreach ($spreadsheet->getAllSheets() as $sheet) {
+            foreach ($sheet->getCoordinates() as $coordinate) {
+                $cell = $sheet->getCell($coordinate);
+                $val = $cell->getValue();
+                if (is_string($val) && $val !== '' && !is_numeric($val) && preg_match('/^[=+\-@\t\r]/', $val)) {
+                    $cell->setValueExplicit("'" . $val, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                }
+            }
+        }
+
+        $safeFileName = preg_replace('/[^A-Za-z0-9._-]/', '_', $fileName);
+        $writer = new Xlsx($spreadsheet);
+
+        return response()->stream(function () use ($writer) {
+            $writer->save('php://output');
+        }, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="' . $safeFileName . '"',
+            'Cache-Control' => 'max-age=0',
+        ]);
     }
 
     /**
@@ -1405,17 +1449,9 @@ class ReportController extends Controller
             $spreadsheet->setActiveSheetIndex(0);
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = $reportType . '_report_' . now()->format('YmdHis') . '.xlsx';
 
-        ob_start();
-        $writer->save('php://output');
-        $content = ob_get_clean();
-
-        return response($content, 200, [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
-        ]);
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 
     public function leaveExportPdf(Request $request)
@@ -1516,8 +1552,8 @@ class ReportController extends Controller
 
         $row = 2;
         foreach ($leaveRequests as $req) {
-            $sheet->setCellValue('A' . $row, $req->employee->name);
-            $sheet->setCellValue('B' . $row, $req->leaveType->name);
+            $sheet->setCellValue('A' . $row, $req->employee?->name ?? 'Unknown');
+            $sheet->setCellValue('B' . $row, $req->leaveType?->name ?? '-');
             $sheet->setCellValue('C' . $row, $req->start_date);
             $sheet->setCellValue('D' . $row, $req->end_date);
             $sheet->setCellValue('E' . $row, $req->days_requested);
@@ -1526,12 +1562,8 @@ class ReportController extends Controller
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'leave_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
     public function salaryExportPdf(Request $request)
     {
@@ -1554,12 +1586,16 @@ class ReportController extends Controller
             $query->whereIn('month', $months);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId) && $user->isAdmin()) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -1661,13 +1697,16 @@ class ReportController extends Controller
         }
 
         $companyIds = [];
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $companyIds = [$companyId];
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -1699,9 +1738,14 @@ class ReportController extends Controller
 
         // Fetch active employees for status sheet matching filters
         $employeeQuery = Employee::with(['company', 'department'])->active();
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $employeeQuery->where('company_id', $user->employee->company_id);
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $employeeQuery->whereIn('company_id', $assignedIds);
+            } else {
+                $employeeQuery->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId) && $user->isAdmin()) {
             if (!empty($companyIds)) {
                 $employeeQuery->whereIn('company_id', $companyIds);
             }
@@ -1759,8 +1803,8 @@ class ReportController extends Controller
 
             $sheet1->setCellValue('A' . $row1, $monthsArray[$post->month] ?? $post->month);
             $sheet1->setCellValue('B' . $row1, $post->year);
-            $sheet1->setCellValue('C' . $row1, $post->employee->employee_code ?? '-');
-            $sheet1->setCellValue('D' . $row1, $post->employee->name);
+            $sheet1->setCellValue('C' . $row1, $post->employee?->employee_code ?? '-');
+            $sheet1->setCellValue('D' . $row1, $post->employee?->name ?? 'Unknown');
             $sheet1->setCellValue('E' . $row1, $post->employee->company->name ?? '-');
             $sheet1->setCellValue('F' . $row1, $post->employee->department->name ?? '-');
             $sheet1->setCellValue('G' . $row1, floatval($post->basic_salary));
@@ -1871,8 +1915,8 @@ class ReportController extends Controller
 
         $row4 = 2;
         foreach ($salaryPostings as $post) {
-            $sheet4->setCellValue('A' . $row4, $post->employee->employee_code ?? '-');
-            $sheet4->setCellValue('B' . $row4, $post->employee->name);
+            $sheet4->setCellValue('A' . $row4, $post->employee?->employee_code ?? '-');
+            $sheet4->setCellValue('B' . $row4, $post->employee?->name ?? 'Unknown');
             $sheet4->setCellValue('C' . $row4, $post->employee->company->name ?? '-');
             $sheet4->setCellValue('D' . $row4, $post->employee->department->name ?? '-');
             $sheet4->setCellValue('E' . $row4, $post->employee->payment_type ?? 'Bank Transfer');
@@ -1916,12 +1960,8 @@ class ReportController extends Controller
             }
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'salary_report_' . $year . '_' . implode('_', $monthsToProcess) . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
     public function loanExportPdf(Request $request)
     {
@@ -1933,12 +1973,16 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Loan::with(['employee']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId) && $user->isAdmin()) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -1999,12 +2043,16 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Loan::with(['employee']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
-        } elseif (!empty($companyId) && $user->role === 'admin') {
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif (!empty($companyId) && $user->isAdmin()) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
             if (!empty($companyIds)) {
@@ -2044,23 +2092,19 @@ class ReportController extends Controller
 
         $row = 2;
         foreach ($loans as $loan) {
-            $sheet->setCellValue('A' . $row, $loan->employee->name);
+            $sheet->setCellValue('A' . $row, $loan->employee?->name ?? 'Unknown');
             $sheet->setCellValue('B' . $row, ucfirst($loan->loan_type));
             $sheet->setCellValue('C' . $row, $loan->amount);
             $sheet->setCellValue('D' . $row, $loan->interest_amount);
             $sheet->setCellValue('E' . $row, $loan->total_payable);
             $sheet->setCellValue('F' . $row, $loan->total_paid);
             $sheet->setCellValue('G' . $row, ucfirst($loan->status));
-            $sheet->setCellValue('H' . $row, $loan->created_at->toDateString());
+            $sheet->setCellValue('H' . $row, $loan->created_at?->toDateString() ?? '-');
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'loan_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
     public function trainingExportPdf(Request $request)
     {
@@ -2070,8 +2114,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Training::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('company_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -2110,8 +2159,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Training::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('company_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -2146,12 +2200,8 @@ class ReportController extends Controller
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'training_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
     public function taskExportPdf(Request $request)
     {
@@ -2161,8 +2211,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Task::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('branch_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('branch_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -2199,8 +2254,13 @@ class ReportController extends Controller
         $user = auth()->user();
         $query = Task::with(['creator', 'assignments']);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('branch_id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereIn('branch_id', $assignedIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         if ($status) {
@@ -2234,12 +2294,8 @@ class ReportController extends Controller
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'task_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
     public function grievanceExportPdf(Request $request)
     {
@@ -2331,20 +2387,16 @@ class ReportController extends Controller
 
         $row = 2;
         foreach ($grievances as $gr) {
-            $sheet->setCellValue('A' . $row, $gr->employee->name);
+            $sheet->setCellValue('A' . $row, $gr->employee?->name ?? 'Unknown');
             $sheet->setCellValue('B' . $row, $gr->subject);
             $sheet->setCellValue('C' . $row, ucfirst($gr->priority));
             $sheet->setCellValue('D' . $row, str_replace('_', ' ', ucfirst($gr->status)));
-            $sheet->setCellValue('E' . $row, $gr->created_at->toDateString());
+            $sheet->setCellValue('E' . $row, $gr->created_at?->toDateString() ?? '-');
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'grievance_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 
 
@@ -2354,6 +2406,7 @@ class ReportController extends Controller
         $startDate = $request->query('start_date');
         $endDate = $request->query('end_date');
         $status = $request->query('status');
+        $companyId = $request->query('company_id');
 
         $user = auth()->user();
         $query = Advance::with(['employee'])
@@ -2441,21 +2494,17 @@ class ReportController extends Controller
 
         $row = 2;
         foreach ($advances as $adv) {
-            $sheet->setCellValue('A' . $row, $adv->employee->name);
+            $sheet->setCellValue('A' . $row, $adv->employee?->name ?? 'Unknown');
             $sheet->setCellValue('B' . $row, $adv->amount);
-            $sheet->setCellValue('C' . $row, $adv->request_date->toDateString());
+            $sheet->setCellValue('C' . $row, $adv->request_date ? $adv->request_date->toDateString() : '-');
             $sheet->setCellValue('D' . $row, $adv->purpose);
             $sheet->setCellValue('E' . $row, ucfirst($adv->status));
             $sheet->setCellValue('F' . $row, $adv->repayment_date ? $adv->repayment_date->toDateString() : '-');
             $row++;
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'advance_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 
     public function evaluation(Request $request)
@@ -2472,11 +2521,15 @@ class ReportController extends Controller
             $query->where('month', $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -2542,8 +2595,13 @@ class ReportController extends Controller
         });
 
         $compQuery = Company::orderBy('name');
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $compQuery->where('id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $compQuery->whereIn('id', $assignedIds);
+            } else {
+                $compQuery->whereRaw('1 = 0');
+            }
         }
         $companies = $compQuery->get(['id', 'name']);
 
@@ -2571,11 +2629,15 @@ class ReportController extends Controller
             $query->where('month', $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -2636,11 +2698,15 @@ class ReportController extends Controller
             $query->where('month', $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -2713,12 +2779,8 @@ class ReportController extends Controller
             $sheet->getColumnDimensionByColumn($col)->setAutoSize(true);
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'performance_appraisal_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 
     /**
@@ -2742,11 +2804,15 @@ class ReportController extends Controller
             $query->whereMonth('expense_date', (int) $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -2849,8 +2915,13 @@ class ReportController extends Controller
         ];
 
         $compQuery = Company::orderBy('name');
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $compQuery->where('id', $user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $compQuery->whereIn('id', $assignedIds);
+            } else {
+                $compQuery->whereRaw('1 = 0');
+            }
         }
 
         return Inertia::render('Reports/Expense', [
@@ -2887,11 +2958,15 @@ class ReportController extends Controller
             $query->whereMonth('expense_date', (int) $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -2942,11 +3017,15 @@ class ReportController extends Controller
             $query->whereMonth('expense_date', (int) $month);
         }
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $companyId = $user->employee->company_id;
-            $query->whereHas('employee', function ($q) use ($companyId) {
-                $q->where('company_id', $companyId);
-            });
+        if (!$user->isAdmin()) {
+            $companyIds = $user->getAssignedCompanyIds()->all();
+            if (!empty($companyIds)) {
+                $query->whereHas('employee', function ($q) use ($companyIds) {
+                    $q->whereIn('company_id', $companyIds);
+                });
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif (!empty($companyId)) {
             $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
             $companyIds = array_filter($companyIds);
@@ -3025,12 +3104,8 @@ class ReportController extends Controller
             $sheet->getColumnDimensionByColumn($col)->setAutoSize(true);
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'employee_expense_claims_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 
     // ─── Offboarding Report ──────────────────────────────────────────────────────
@@ -3050,8 +3125,13 @@ class ReportController extends Controller
             'exitInterview',
         ])->whereYear('proposed_last_working_day', $year);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->byCompany($user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereHas('employee', fn($q) => $q->whereIn('company_id', $assignedIds));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif ($company) {
             $query->byCompany($company);
         }
@@ -3156,8 +3236,13 @@ class ReportController extends Controller
             'exitInterview',
         ])->whereYear('proposed_last_working_day', $year);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->byCompany($user->employee->company_id);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereHas('employee', fn($q) => $q->whereIn('company_id', $assignedIds));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif ($company) {
             $query->byCompany($company);
         }
@@ -3212,7 +3297,7 @@ class ReportController extends Controller
             $sheet->setCellValue('J' . $row, ucfirst(str_replace('_', ' ', $req->status)));
             $sheet->setCellValue('K' . $row, $req->clearance_completed_at ? 'Yes (' . $req->clearance_completed_at->format('Y-m-d') . ')' : 'Pending');
             $sheet->setCellValue('L' . $row, $req->exitInterview ? 'Yes' : 'No');
-            $sheet->setCellValue('M' . $row, $req->net_settlement_payable !== null ? CurrencyService::format($req->net_settlement_payable, $currencyCompanyId) : '-');
+            $sheet->setCellValue('M' . $row, $req->net_settlement_amount !== null ? CurrencyService::format($req->net_settlement_amount, $currencyCompanyId) : '-');
             $sheet->setCellValue('N' . $row, $req->completed_at ? $req->completed_at->format('Y-m-d') : '-');
             $row++;
         }
@@ -3221,12 +3306,8 @@ class ReportController extends Controller
             $sheet->getColumnDimensionByColumn($col)->setAutoSize(true);
         }
 
-        $writer = new Xlsx($spreadsheet);
         $fileName = 'offboarding_report_' . now()->format('YmdHis') . '.xlsx';
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
-        $writer->save('php://output');
-        exit;
+        return $this->downloadSpreadsheetResponse($spreadsheet, $fileName);
     }
 }
 

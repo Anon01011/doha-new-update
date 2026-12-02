@@ -1,16 +1,17 @@
 import SettingsLayout from './SettingsLayout';
 import { useForm } from '@inertiajs/react';
 import { FaHdd, FaBell, FaInfoCircle, FaFileContract, FaCheckCircle, FaSave } from 'react-icons/fa';
+import { toSettingBool } from '@/helpers/settings';
 
 export default function DocumentSettings({ settings }) {
     const { data, setData, post, processing } = useForm({
-        expiry_notification_days: settings.expiry_notification_days || 30,
-        second_reminder_days: settings.second_reminder_days || 7,
-        retention_period_years: settings.retention_period_years || 7,
-        require_verification: settings.require_verification || true,
-        max_file_size_mb: settings.max_file_size_mb || 10,
+        expiry_notification_days: settings.expiry_notification_days ?? 30,
+        second_reminder_days: settings.second_reminder_days ?? 7,
+        retention_period_years: settings.retention_period_years ?? 7,
+        require_verification: toSettingBool(settings.require_verification, true),
+        max_file_size_mb: settings.max_file_size_mb ?? 10,
         allowed_file_types: settings.allowed_file_types || ['pdf', 'doc', 'docx', 'jpg', 'png'],
-        auto_archive_expired: settings.auto_archive_expired || false,
+        auto_archive_expired: toSettingBool(settings.auto_archive_expired, false),
     });
 
     const handleSubmit = (e) => {

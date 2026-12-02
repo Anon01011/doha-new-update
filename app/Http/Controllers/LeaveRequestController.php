@@ -6,6 +6,7 @@ use App\Models\LeaveRequest;
 use App\Models\LeaveType;
 use App\Models\Employee;
 use App\Models\Setting;
+use App\Services\LeaveApprovalService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -13,6 +14,9 @@ use Carbon\Carbon;
 
 class LeaveRequestController extends Controller
 {
+    public function __construct(protected LeaveApprovalService $approvalService)
+    {
+    }
     public function index(Request $request)
     {
         $status = $request->query('status');
@@ -23,12 +27,19 @@ class LeaveRequestController extends Controller
             // Default behavior for employees is to see their own requests
         }
 
-        $query = LeaveRequest::with(['employee', 'leaveType']);
+        $query = LeaveRequest::with(['employee.company', 'leaveType', 'manager', 'managerApprover', 'hrApprover', 'approver']);
 
-        // Role-based filtering (additional to global scope)
+        // Role-based filtering (additional to BelongsToCompany global scope)
         $subordinateIds = $user->getSubordinateEmployeeIds(true);
-        if ($user->isEmployee() && $user->employee_id) {
-            // Employees/Managers should see their own requests AND requests from their reporting subordinates
+        $hasBranchReviewPerm = $user->isAdmin() || $user->isHR()
+            || $user->hasPermission('view-leave-requests')
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+
+        if (!$hasBranchReviewPerm && $user->employee_id) {
+            // Plain employees & supervisors without branch view permission see their own and direct-report requests
             $query->where(function ($q) use ($user, $subordinateIds) {
                 $q->where('employee_id', $user->employee_id)
                     ->orWhere('manager_id', $user->employee_id);
@@ -36,6 +47,8 @@ class LeaveRequestController extends Controller
                     $q->orWhereIn('employee_id', $subordinateIds);
                 }
             });
+        } elseif (!$hasBranchReviewPerm && !$user->employee_id) {
+            $query->whereRaw('1 = 0');
         }
 
         if ($search) {
@@ -56,6 +69,10 @@ class LeaveRequestController extends Controller
         }
 
         $leaveRequests = $query->latest()->paginate(10)->withQueryString();
+        $leaveRequests->getCollection()->transform(function ($lr) use ($user) {
+            $lr->approval_state = $this->approvalService->evaluateActor($user, $lr);
+            return $lr;
+        });
 
         // Leave statistics for administrative / team / personal overview
         $statsQuery = LeaveRequest::query();
@@ -305,9 +322,9 @@ class LeaveRequestController extends Controller
                         );
 
                     if ($minNoticeDays > 0) {
-                        $noticeDate = now()->addDays($minNoticeDays);
+                        $noticeDate = now()->startOfDay()->addDays($minNoticeDays);
 
-                        if ($startDate->lt($noticeDate)) {
+                        if ($startDate->copy()->startOfDay()->lt($noticeDate)) {
                             $typeLabel = $leaveTypeName ? " for {$leaveTypeName}" : '';
                             throw new \Exception(
                                 "Leave{$typeLabel} must be requested at least {$minNoticeDays} day(s) in advance for {$employee->name}."
@@ -319,12 +336,14 @@ class LeaveRequestController extends Controller
 
                 // 2. Check Probation Eligibility (Bypass for HR/Admin)
                 if (!$isAdminOrHR) {
-                    $probationAllowed = Setting::get('probation_leave_eligibility', true, $companyId);
+                    $probationAllowed = filter_var(Setting::get('probation_leave_eligibility', true, $companyId), FILTER_VALIDATE_BOOLEAN);
                     if (!$probationAllowed && $employee->joined_date) {
-                        $probationPeriod = 3; // Default 3 months
-                        $probationEndDate = \Carbon\Carbon::parse($employee->joined_date)->copy()->addMonths($probationPeriod);
-                        if (now()->lt($probationEndDate)) {
-                            throw new \Exception("Leave is not allowed during the probation period for {$employee->name} (until {$probationEndDate->format('Y-m-d')}).");
+                        $probationPeriod = max(0, (int) Setting::get('default_probation_months', 3, $companyId));
+                        if ($probationPeriod > 0) {
+                            $probationEndDate = \Carbon\Carbon::parse($employee->joined_date)->copy()->addMonths($probationPeriod);
+                            if (now()->lt($probationEndDate)) {
+                                throw new \Exception("Leave is not allowed during the probation period for {$employee->name} (until {$probationEndDate->format('Y-m-d')}).");
+                            }
                         }
                     }
                 }
@@ -444,15 +463,25 @@ class LeaveRequestController extends Controller
                 if ($isAdminOrHR) {
                     $requestData['approved_by'] = auth()->id();
                     $requestData['approved_at'] = now();
-                }
-
-                // Set manager approval chain
-                if ($employee->reports_to_id) {
-                    $requestData['manager_approval_status'] = $isAdminOrHR ? 'approved' : 'pending';
-                    $requestData['manager_id'] = $employee->reports_to_id;
-                } else {
-                    // No manager in chain — skip manager step
+                    $requestData['hr_approved_by'] = auth()->id();
+                    $requestData['hr_approved_at'] = now();
                     $requestData['manager_approval_status'] = 'approved';
+                    if ($employee->reports_to_id) {
+                        $requestData['manager_id'] = $employee->reports_to_id;
+                    }
+                } else {
+                    $policy = $this->approvalService->getPolicy($companyId ? (int) $companyId : null);
+                    if ($policy['leave_approval_workflow'] === 'single') {
+                        $requestData['manager_approval_status'] = 'not_required';
+                    } elseif ($employee->reports_to_id) {
+                        $requestData['manager_approval_status'] = 'pending';
+                        $requestData['manager_id'] = $employee->reports_to_id;
+                    } elseif ($policy['leave_no_manager_fallback'] === 'branch_l1') {
+                        $requestData['manager_approval_status'] = 'pending';
+                    } else {
+                        // Multi-level configured with HR fallback when employee has no direct manager
+                        $requestData['manager_approval_status'] = 'not_required';
+                    }
                 }
 
                 $leaveRequest = LeaveRequest::create($requestData);
@@ -497,17 +526,28 @@ class LeaveRequestController extends Controller
     public function show(LeaveRequest $leaveRequest)
     {
         $user = auth()->user();
-        if ($user->isEmployee() && $leaveRequest->employee_id != $user->employee_id && $leaveRequest->manager_id != $user->employee_id) {
+        $canViewBranch = $user->isAdmin() || $user->isHR() || $user->isManager()
+            || $user->hasPermission('view-leave-requests')
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+        $isOwnerOrDirectMgr = ($user->employee_id && ($leaveRequest->employee_id == $user->employee_id || $leaveRequest->manager_id == $user->employee_id))
+            || ($leaveRequest->employee_id && $user->isReportingManagerFor($leaveRequest->employee_id));
+
+        if (!$isOwnerOrDirectMgr && (!$canViewBranch || (!$user->isAdmin() && !$user->canAccessCompany($leaveRequest->company_id)))) {
             abort(403, 'Unauthorized access.');
         }
 
         // BelongsToCompany handles branch isolation for non-admins automatically.
 
-        $leaveRequest->load(['employee', 'leaveType', 'approver', 'rejector']);
+        $leaveRequest->load(['employee.company', 'employee.department', 'leaveType', 'manager', 'managerApprover', 'hrApprover', 'approver', 'rejector']);
+        $approvalState = $this->approvalService->evaluateActor($user, $leaveRequest);
 
         return Inertia::render('Leave/Show', [
-            'leaveRequest' => $leaveRequest,
-            'userRole' => $user->role,
+            'leaveRequest'  => $leaveRequest,
+            'userRole'      => $user->role,
+            'approvalState' => $approvalState,
         ]);
     }
 
@@ -819,75 +859,125 @@ class LeaveRequestController extends Controller
         }
     }
 
+    /**
+     * Execute one leave request approval step (Level 1 Manager or Level 2 Branch HR/Admin) inside a transaction.
+     */
+    private function executeApprovalStep(LeaveRequest $locked, $user, ?string $remarks): array
+    {
+        if ($locked->status !== 'pending') {
+            return ['outcome' => 'already_processed'];
+        }
+
+        $eval = $this->approvalService->evaluateActor($user, $locked);
+        if (!$user->isAdmin() && !$eval['has_branch_access'] && !$eval['is_direct_manager']) {
+            return ['outcome' => 'forbidden'];
+        }
+
+        // Level 1 (Manager) step in multi-level mode
+        if ($eval['can_approve_l1']) {
+            $locked->update([
+                'manager_approval_status' => 'approved',
+                'manager_approved_by'     => $user->id,
+                'manager_approved_at'     => now(),
+                'approval_remarks'        => $remarks ?: $locked->approval_remarks,
+            ]);
+
+            $this->notifyEmployee(
+                $locked->employee_id,
+                new \App\Notifications\LeaveStatusUpdated(
+                    $locked,
+                    'approved by Manager',
+                    'Your leave request has been approved by your manager (Level 1) and is now awaiting Branch HR approval.'
+                )
+            );
+
+            $locked->loadMissing('employee');
+            \App\Services\NotificationService::notifyHrAndAdmins(
+                new \App\Notifications\LeaveRequested(
+                    $locked,
+                    $locked->employee?->name,
+                    'Leave Request Pending HR Approval',
+                    "Level 1 Manager approved {$locked->employee?->name}'s leave request. Final Branch HR approval required."
+                ),
+                $locked->employee?->company_id,
+                $user->id
+            );
+
+            return ['outcome' => 'manager_approved'];
+        }
+
+        // Blocked by sequential Level 1 requirement
+        if (!empty($eval['blocked_reason'])) {
+            return ['outcome' => 'blocked', 'message' => $eval['blocked_reason']];
+        }
+
+        // Level 2 (Branch HR / Admin Final) step
+        if ($eval['can_approve_l2']) {
+            $update = [
+                'status'             => 'approved',
+                'hr_approval_status' => 'approved',
+                'hr_approved_by'     => $user->id,
+                'hr_approved_at'     => now(),
+                'approved_by'        => $user->id,
+                'approved_at'        => now(),
+                'approval_remarks'   => $remarks ?: $locked->approval_remarks,
+            ];
+            if ($locked->manager_approval_status === 'pending') {
+                // Single-level, no-manager, or Admin override path
+                $update['manager_approval_status'] = $eval['workflow'] === 'multi' ? 'approved' : 'not_required';
+            }
+            $locked->update($update);
+
+            $this->updateLeaveBalance($locked);
+            $this->createAttendanceFromLeave($locked);
+            $this->syncRosterWithLeave($locked);
+
+            $today = now()->toDateString();
+            if ($locked->start_date <= $today && $locked->end_date >= $today) {
+                $typeName = $locked->leaveType?->name ?? 'Leave';
+                $locked->employee?->update(['leave_status' => "On Leave ({$typeName})"]);
+            }
+
+            $this->notifyEmployee($locked->employee_id, new \App\Notifications\LeaveStatusUpdated($locked, 'approved'));
+
+            return ['outcome' => 'final_approved'];
+        }
+
+        return ['outcome' => 'unauthorized'];
+    }
+
     public function approve(Request $request, LeaveRequest $leaveRequest)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('approve-leave-requests')) {
+        $hasAnyApprovePerm = $user->isAdmin() || $user->isHR()
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+        if (!$hasAnyApprovePerm) {
             abort(403, 'Unauthorized. You do not have permission to approve leave requests.');
         }
 
-        $employee = $leaveRequest->employee;
-
         $remarks = $request->input('remarks') ?? $request->input('approval_remarks');
 
-        // If current user is the manager (and request is pending manager approval)
-        $isManager = ($user->employee_id && $user->employee_id == $leaveRequest->manager_id)
-            || ($leaveRequest->employee_id && $user->isReportingManagerFor($leaveRequest->employee_id));
+        $result = \Illuminate\Support\Facades\DB::transaction(function () use ($leaveRequest, $user, $remarks) {
+            $locked = LeaveRequest::with('employee', 'leaveType')->whereKey($leaveRequest->id)->lockForUpdate()->firstOrFail();
+            return $this->executeApprovalStep($locked, $user, $remarks);
+        });
 
-        if ($isManager && $leaveRequest->manager_approval_status === 'pending') {
-            $leaveRequest->update([
-                'manager_approval_status' => 'approved',
-                'manager_approved_at' => now(),
-                'approval_remarks' => $remarks,
-            ]);
-
-            // If now approved by manager, it goes to HR (status remains pending overall, but HR status is pending)
-            $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'approved by Manager', 'Your leave request has been approved by your manager and is now awaiting HR approval.'));
-
-            // Notify Branch HR and Admins that manager has approved and request awaits HR action
-            $leaveRequest->loadMissing('employee');
-            \App\Services\NotificationService::notifyHrAndAdmins(
-                new \App\Notifications\LeaveRequested(
-                    $leaveRequest,
-                    $leaveRequest->employee?->name,
-                    'Leave Request Pending HR Approval',
-                    "Manager approved {$leaveRequest->employee?->name}'s leave request. Final HR approval required."
-                ),
-                $leaveRequest->employee?->company_id,
-                auth()->id()
-            );
-
-            return redirect()->back()->with('success', 'Leave request approved! Awaiting HR approval.');
+        if ($result['outcome'] === 'forbidden') {
+            abort(403, 'Unauthorized branch access for this leave request.');
         }
-
-        // If current user is HR/Admin (and manager has approved or no manager)
-        if ($user->isAdmin() || $user->isHR() || in_array($user->role, ['admin', 'hr'])) {
-            $leaveRequest->update([
-                'status' => 'approved',
-                'hr_approval_status' => 'approved',
-                'approved_by' => auth()->id(),
-                'approved_at' => now(),
-                'approval_remarks' => $remarks,
-            ]);
-
-            // Update leave balance
-            $this->updateLeaveBalance($leaveRequest);
-
-            // Create attendance records for the leave duration
-            $this->createAttendanceFromLeave($leaveRequest);
-
-            // Synchronize shift rosters for this employee over the leave duration
-            $this->syncRosterWithLeave($leaveRequest);
-
-            // Dynamic leave_status update on employee if leave covers today
-            $today = now()->toDateString();
-            if ($leaveRequest->start_date <= $today && $leaveRequest->end_date >= $today) {
-                $typeName = $leaveRequest->leaveType?->name ?? 'Leave';
-                $leaveRequest->employee?->update(['leave_status' => "On Leave ({$typeName})"]);
-            }
-
-            $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'approved'));
-
+        if ($result['outcome'] === 'already_processed') {
+            return redirect()->back()->with('error', 'This leave request has already been processed.');
+        }
+        if ($result['outcome'] === 'blocked') {
+            return redirect()->back()->with('error', $result['message']);
+        }
+        if ($result['outcome'] === 'manager_approved') {
+            return redirect()->back()->with('success', 'Level 1 (Manager) approval recorded! Awaiting Branch HR final approval.');
+        }
+        if ($result['outcome'] === 'final_approved') {
             return redirect()->back()->with('success', 'Leave request fully approved!');
         }
 
@@ -897,7 +987,12 @@ class LeaveRequestController extends Controller
     public function bulkApprove(Request $request)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('approve-leave-requests') && !$user->hasPermission('manage-leaves')) {
+        $hasAnyApprovePerm = $user->isAdmin() || $user->isHR()
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+        if (!$hasAnyApprovePerm) {
             abort(403, 'Unauthorized. You do not have permission to approve leave requests.');
         }
 
@@ -911,69 +1006,19 @@ class LeaveRequestController extends Controller
         $remarks = $request->input('remarks') ?? $request->input('approval_remarks');
         $approvedCount = 0;
         $managerApprovedCount = 0;
+        $blockedCount = 0;
 
         \Illuminate\Support\Facades\DB::beginTransaction();
         try {
             foreach ($validated['ids'] as $id) {
-                $leaveRequest = LeaveRequest::findOrFail($id);
-
-                // Check if user is the manager and the request is pending manager approval
-                $isManager = ($user->employee_id && $user->employee_id == $leaveRequest->manager_id)
-            || ($leaveRequest->employee_id && $user->isReportingManagerFor($leaveRequest->employee_id));
-
-        if ($isManager && $leaveRequest->manager_approval_status === 'pending') {
-                    $leaveRequest->update([
-                        'manager_approval_status' => 'approved',
-                        'manager_approved_at' => now(),
-                        'approval_remarks' => $remarks ?: $leaveRequest->approval_remarks,
-                    ]);
-                    $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'approved by Manager', 'Your leave request has been approved by your manager and is now awaiting HR approval.'));
-
-                    // Notify Branch HR and Admins for bulk action
-                    $leaveRequest->loadMissing('employee');
-                    \App\Services\NotificationService::notifyHrAndAdmins(
-                        new \App\Notifications\LeaveRequested(
-                            $leaveRequest,
-                            $leaveRequest->employee?->name,
-                            'Leave Request Pending HR Approval',
-                            "Manager approved {$leaveRequest->employee?->name}'s leave request. Final HR approval required."
-                        ),
-                        $leaveRequest->employee?->company_id,
-                        auth()->id()
-                    );
-
+                $locked = LeaveRequest::with('employee', 'leaveType')->whereKey($id)->lockForUpdate()->firstOrFail();
+                $res = $this->executeApprovalStep($locked, $user, $remarks);
+                if ($res['outcome'] === 'manager_approved') {
                     $managerApprovedCount++;
-                }
-                // Check if user is HR/Admin
-                elseif ($user->isAdmin() || $user->isHR() || in_array($user->role, ['admin', 'hr'])) {
-                    if ($leaveRequest->status !== 'approved') {
-                        $leaveRequest->update([
-                            'status'           => 'approved',
-                            'hr_approval_status' => 'approved',
-                            'approved_by' => auth()->id(),
-                            'approved_at' => now(),
-                            'approval_remarks' => $remarks ?: $leaveRequest->approval_remarks,
-                        ]);
-
-                        // Update leave balance
-                        $this->updateLeaveBalance($leaveRequest);
-
-                        // Create attendance records
-                        $this->createAttendanceFromLeave($leaveRequest);
-
-                        // Synchronize shift rosters for this employee over the leave duration
-                        $this->syncRosterWithLeave($leaveRequest);
-
-                        // Dynamic leave_status update on employee if leave covers today
-                        $today = now()->toDateString();
-                        if ($leaveRequest->start_date <= $today && $leaveRequest->end_date >= $today) {
-                            $typeName = $leaveRequest->leaveType?->name ?? 'Leave';
-                            $leaveRequest->employee?->update(['leave_status' => "On Leave ({$typeName})"]);
-                        }
-
-                        $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'approved'));
-                        $approvedCount++;
-                    }
+                } elseif ($res['outcome'] === 'final_approved') {
+                    $approvedCount++;
+                } elseif ($res['outcome'] === 'blocked') {
+                    $blockedCount++;
                 }
             }
 
@@ -984,10 +1029,13 @@ class LeaveRequestController extends Controller
                 $msg .= "{$approvedCount} leave request(s) fully approved. ";
             }
             if ($managerApprovedCount > 0) {
-                $msg .= "{$managerApprovedCount} leave request(s) approved by manager and sent to HR.";
+                $msg .= "{$managerApprovedCount} leave request(s) approved by manager (Level 1) and sent to Branch HR. ";
+            }
+            if ($blockedCount > 0) {
+                $msg .= "{$blockedCount} skipped (awaiting Level 1 Manager approval).";
             }
 
-            if (empty($msg)) {
+            if (empty(trim($msg))) {
                 $msg = 'No leave requests were modified.';
             }
 
@@ -1001,7 +1049,13 @@ class LeaveRequestController extends Controller
     public function bulkReject(Request $request)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('reject-leave-requests') && !$user->hasPermission('manage-leaves')) {
+        $hasRejectPerm = $user->isAdmin() || $user->isHR()
+            || $user->hasPermission('reject-leave-requests')
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+        if (!$hasRejectPerm) {
             abort(403, 'Unauthorized. You do not have permission to reject leave requests.');
         }
 
@@ -1012,51 +1066,43 @@ class LeaveRequestController extends Controller
         ]);
 
         $rejectedCount = 0;
-        $managerRejectedCount = 0;
 
         \Illuminate\Support\Facades\DB::beginTransaction();
         try {
             foreach ($validated['ids'] as $id) {
-                $leaveRequest = LeaveRequest::findOrFail($id);
-
-                // Check if user is manager and pending manager approval
-                $isManager = ($user->employee_id && $user->employee_id == $leaveRequest->manager_id)
-            || ($leaveRequest->employee_id && $user->isReportingManagerFor($leaveRequest->employee_id));
-
-        if ($isManager && $leaveRequest->manager_approval_status === 'pending') {
-                    $leaveRequest->update([
-                        'status' => 'rejected',
-                        'manager_approval_status' => 'rejected',
-                        'rejection_reason_manager' => $validated['rejection_reason'],
-                        'rejected_by' => auth()->id(),
-                        'rejected_at' => now(),
-                    ]);
-                    $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'rejected', "Your leave request has been rejected. Reason: " . $validated['rejection_reason']));
-                    $managerRejectedCount++;
+                $locked = LeaveRequest::with('employee')->whereKey($id)->lockForUpdate()->firstOrFail();
+                if ($locked->status !== 'pending') {
+                    continue;
                 }
-                // Check if user is HR/Admin
-                elseif (in_array($user->role, ['admin', 'hr'])) {
-                    $leaveRequest->update([
-                        'status' => 'rejected',
-                        'hr_approval_status' => 'rejected',
-                        'rejection_reason_hr' => $validated['rejection_reason'],
-                        'rejected_by' => auth()->id(),
-                        'rejected_at' => now(),
-                        'rejection_reason' => $validated['rejection_reason'],
-                    ]);
-                    $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'rejected', "Your leave request has been rejected. Reason: " . $validated['rejection_reason']));
-                    $rejectedCount++;
+                $eval = $this->approvalService->evaluateActor($user, $locked);
+                if (!$eval['can_reject']) {
+                    continue;
                 }
+
+                $isManagerStage = ($eval['is_direct_manager'] || $eval['can_approve_l1']) && $locked->manager_approval_status === 'pending';
+                $updateData = [
+                    'status'      => 'rejected',
+                    'rejected_by' => auth()->id(),
+                    'rejected_at' => now(),
+                ];
+                if ($isManagerStage) {
+                    $updateData['manager_approval_status'] = 'rejected';
+                    $updateData['rejection_reason_manager'] = $validated['rejection_reason'];
+                } else {
+                    $updateData['hr_approval_status'] = 'rejected';
+                    $updateData['rejection_reason_hr'] = $validated['rejection_reason'];
+                    $updateData['rejection_reason'] = $validated['rejection_reason'];
+                }
+                $locked->update($updateData);
+                $this->notifyEmployee($locked->employee_id, new \App\Notifications\LeaveStatusUpdated($locked, 'rejected', "Your leave request has been rejected. Reason: " . $validated['rejection_reason']));
+                $rejectedCount++;
             }
 
             \Illuminate\Support\Facades\DB::commit();
 
-            $msg = '';
-            if ($rejectedCount > 0 || $managerRejectedCount > 0) {
-                $msg = ($rejectedCount + $managerRejectedCount) . " leave request(s) rejected successfully.";
-            } else {
-                $msg = 'No leave requests were modified.';
-            }
+            $msg = $rejectedCount > 0
+                ? "{$rejectedCount} leave request(s) rejected successfully."
+                : 'No leave requests were modified.';
 
             return redirect()->back()->with('success', $msg);
         } catch (\Exception $e) {
@@ -1068,7 +1114,13 @@ class LeaveRequestController extends Controller
     public function reject(Request $request, LeaveRequest $leaveRequest)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('reject-leave-requests')) {
+        $hasRejectPerm = $user->isAdmin() || $user->isHR()
+            || $user->hasPermission('reject-leave-requests')
+            || $user->hasPermission('approve-leave-requests')
+            || $user->hasPermission('approve-leave-manager')
+            || $user->hasPermission('approve-leave-hr')
+            || $user->hasPermission('manage-leaves');
+        if (!$hasRejectPerm) {
             abort(403, 'Unauthorized. You do not have permission to reject leave requests.');
         }
 
@@ -1076,31 +1128,48 @@ class LeaveRequestController extends Controller
             'rejection_reason' => 'required|string',
         ]);
 
-        $isManager = ($user->employee_id && $user->employee_id == $leaveRequest->manager_id)
-            || ($leaveRequest->employee_id && $user->isReportingManagerFor($leaveRequest->employee_id));
-
-        if ($isManager && $leaveRequest->manager_approval_status === 'pending') {
-            $leaveRequest->update([
-                'status' => 'rejected',
-                'manager_approval_status' => 'rejected',
-                'rejection_reason_manager' => $validated['rejection_reason'],
-                'rejected_by' => auth()->id(),
-                'rejected_at' => now(),
-            ]);
-        } elseif (in_array($user->role, ['admin', 'hr'])) {
-            $leaveRequest->update([
-                'status' => 'rejected',
-                'hr_approval_status' => 'rejected',
-                'rejection_reason_hr' => $validated['rejection_reason'],
-                'rejected_by' => auth()->id(),
-                'rejected_at' => now(),
-                'rejection_reason' => $validated['rejection_reason'], // Keep generic reason for backward compatibility
-            ]);
-        } else {
-            return redirect()->back()->with('error', 'You are not authorized to reject this request.');
+        $leaveRequest->loadMissing('employee');
+        if (!$user->isAdmin() && !$user->canAccessCompany($leaveRequest->company_id) && !$user->isReportingManagerFor($leaveRequest->employee_id)) {
+            abort(403, 'Unauthorized access to leave request of another branch.');
         }
 
-        $this->notifyEmployee($leaveRequest->employee_id, new \App\Notifications\LeaveStatusUpdated($leaveRequest, 'rejected', "Your leave request has been rejected. Reason: " . $validated['rejection_reason']));
+        $outcome = \Illuminate\Support\Facades\DB::transaction(function () use ($leaveRequest, $user, $validated) {
+            $locked = LeaveRequest::with('employee')->whereKey($leaveRequest->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status !== 'pending') {
+                return 'already_processed';
+            }
+
+            $eval = $this->approvalService->evaluateActor($user, $locked);
+            if (!$eval['can_reject']) {
+                return 'unauthorized';
+            }
+
+            $isManagerStage = ($eval['is_direct_manager'] || $eval['can_approve_l1']) && $locked->manager_approval_status === 'pending';
+            $updateData = [
+                'status'      => 'rejected',
+                'rejected_by' => auth()->id(),
+                'rejected_at' => now(),
+            ];
+            if ($isManagerStage) {
+                $updateData['manager_approval_status'] = 'rejected';
+                $updateData['rejection_reason_manager'] = $validated['rejection_reason'];
+            } else {
+                $updateData['hr_approval_status'] = 'rejected';
+                $updateData['rejection_reason_hr'] = $validated['rejection_reason'];
+                $updateData['rejection_reason'] = $validated['rejection_reason'];
+            }
+            $locked->update($updateData);
+            $this->notifyEmployee($locked->employee_id, new \App\Notifications\LeaveStatusUpdated($locked, 'rejected', "Your leave request has been rejected. Reason: " . $validated['rejection_reason']));
+
+            return 'rejected';
+        });
+
+        if ($outcome === 'already_processed') {
+            return redirect()->back()->with('error', 'This leave request has already been processed.');
+        }
+        if ($outcome === 'unauthorized') {
+            abort(403, 'You are not authorized to reject this request.');
+        }
 
         return redirect()->back()->with('success', 'Leave request rejected!');
     }

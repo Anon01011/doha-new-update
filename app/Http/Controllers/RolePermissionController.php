@@ -20,11 +20,27 @@ class RolePermissionController extends Controller
      */
     private function resolveUser(int $userId): User
     {
-        $user = User::withoutGlobalScopes()->find($userId);
-        if (!$user) {
+        $targetUser = User::find($userId);
+        if (!$targetUser) {
             abort(404, 'User not found.');
         }
-        return $user;
+
+        $actingUser = auth()->user();
+        if (!$actingUser || !$actingUser->isAdmin()) {
+            if (!$actingUser || (int) $targetUser->id === (int) $actingUser->id) {
+                abort(403, 'Unauthorized. You cannot modify your own roles or permissions.');
+            }
+            if ($targetUser->isAdmin()) {
+                abort(403, 'Unauthorized. Only administrators can modify admin accounts.');
+            }
+            $actingCompanyIds = $actingUser->getAssignedCompanyIds();
+            $targetCompanyIds = $targetUser->getAssignedCompanyIds();
+            if ($actingCompanyIds->isEmpty() || $targetCompanyIds->isEmpty() || $targetCompanyIds->intersect($actingCompanyIds)->isEmpty()) {
+                abort(403, 'Unauthorized access to user of another branch.');
+            }
+        }
+
+        return $targetUser;
     }
 
     public function assignRoleToUser(Request $request, $userId)
@@ -35,9 +51,16 @@ class RolePermissionController extends Controller
             'role_id' => 'required|exists:roles,id',
         ]);
 
-        $role = Role::findOrFail($validated['role_id']);
-        if ($role->slug === 'admin' && !auth()->user()->isAdmin()) {
-            abort(403, 'Unauthorized. Only administrators can assign the admin role.');
+        $role = Role::with('permissions')->findOrFail($validated['role_id']);
+        $actingUser = auth()->user();
+        if (!$actingUser->isAdmin()) {
+            if ($role->slug === 'admin') {
+                abort(403, 'Unauthorized. Only administrators can assign the admin role.');
+            }
+            $unheld = $role->permissions->filter(fn($perm) => !$actingUser->hasPermission($perm->slug));
+            if ($unheld->isNotEmpty()) {
+                abort(403, 'Unauthorized. Cannot assign a role containing permissions you do not possess.');
+            }
         }
 
         $user->assignRole($role);
@@ -67,7 +90,13 @@ class RolePermissionController extends Controller
             'permission_id' => 'required|exists:permissions,id',
         ]);
 
-        $user->assignPermission($validated['permission_id']);
+        $permission = Permission::findOrFail($validated['permission_id']);
+        $actingUser = auth()->user();
+        if (!$actingUser->isAdmin() && !$actingUser->hasPermission($permission->slug)) {
+            abort(403, 'Unauthorized. Cannot grant a permission you do not possess.');
+        }
+
+        $user->assignPermission($permission->id);
 
         return redirect()->back()->with('success', 'Permission assigned successfully!');
     }
@@ -77,6 +106,11 @@ class RolePermissionController extends Controller
         $user = $this->resolveUser((int) $userId);
         $permission = Permission::findOrFail($permissionId);
 
+        $actingUser = auth()->user();
+        if (!$actingUser->isAdmin() && !$actingUser->hasPermission($permission->slug)) {
+            abort(403, 'Unauthorized. Cannot revoke a permission you do not possess.');
+        }
+
         $user->removePermission($permission->id);
 
         return redirect()->back()->with('success', 'Permission removed successfully!');
@@ -84,10 +118,28 @@ class RolePermissionController extends Controller
 
     public function assignPermissionToRole(Request $request, Role $role)
     {
+        $actingUser = auth()->user();
+        if (!$actingUser->isAdmin()) {
+            if ($role->slug === 'admin') {
+                abort(403, 'Unauthorized.');
+            }
+            if ($actingUser->role === $role->slug || $actingUser->roles()->where('roles.id', $role->id)->exists()) {
+                abort(403, 'Unauthorized. You cannot modify permissions on your own role.');
+            }
+        }
+
         $validated = $request->validate([
             'permission_ids' => 'required|array',
             'permission_ids.*' => 'exists:permissions,id',
         ]);
+
+        if (!$actingUser->isAdmin()) {
+            $requestedSlugs = Permission::whereIn('id', $validated['permission_ids'])->pluck('slug');
+            $unauthorized = $requestedSlugs->filter(fn($slug) => !$actingUser->hasPermission($slug));
+            if ($unauthorized->isNotEmpty()) {
+                abort(403, 'Unauthorized. Cannot grant permissions you do not possess.');
+            }
+        }
 
         $role->assignPermissions($validated['permission_ids']);
 

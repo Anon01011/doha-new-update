@@ -94,8 +94,7 @@ class ExpenseClaim extends Model
 
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where(function ($query) use ($value) {
+        return $this->where(function ($query) use ($value) {
                 $query->where('claim_number', $value);
                 if (is_numeric($value)) {
                     $query->orWhere('id', (int) $value);

@@ -49,7 +49,7 @@
         <tbody>
             @foreach($advances as $adv)
             <tr>
-                <td>{{ $adv->employee->name }}</td>
+                <td>{{ $adv->employee?->name ?? 'Unknown' }}</td>
                 <td class="text-right">{{ $currencySymbol }}{{ number_format($adv->amount, 2) }}</td>
                 <td>{{ $adv->request_date->format('d M Y') }}</td>
                 <td style="font-size: 9px;">{{ $adv->purpose }}</td>

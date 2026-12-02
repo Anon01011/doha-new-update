@@ -36,16 +36,9 @@ class ShiftRoster extends Model
         'updated_at'  => 'datetime',
     ];
 
-    /**
-     * Resolve route binding without the BelongsToCompany global scope so that
-     * authorized users (e.g. a reporting manager in another branch) can access
-     * a roster entry belonging to a cross-branch subordinate.
-     * The controller is responsible for authorization after resolution.
-     */
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where($field ?? $this->getRouteKeyName(), $value)
+        return $this->where($field ?? $this->getRouteKeyName(), $value)
             ->firstOrFail();
     }
 
@@ -307,4 +300,4 @@ class ShiftRoster extends Model
 
         return app(\App\Services\WeeklyOffService::class)->isWeeklyOff($employee, $actualDate);
     }
-}
+}

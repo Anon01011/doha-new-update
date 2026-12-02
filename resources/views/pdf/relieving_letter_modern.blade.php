@@ -220,8 +220,8 @@
             <td class="sig-block">
                 <div style="font-size: 11px; color: #475569;">Issued for &amp; on behalf of <strong>{{ $company->name ?? 'The Enterprise' }}</strong>:</div>
                 <div class="sig-line"></div>
-                <div class="sig-name">Authorized HR Signatory</div>
-                <div class="sig-role">People Operations &amp; Talent Management</div>
+                <div class="sig-name">{{ $signatoryName ?? 'Authorized HR Signatory' }}</div>
+                <div class="sig-role">{{ $signatoryTitle ?? 'People Operations & Talent Management' }}</div>
             </td>
             <td class="sig-block" style="text-align: right;">
                 <div style="font-size: 11px; color: #475569;">Corporate Governance:</div>

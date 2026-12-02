@@ -18,6 +18,16 @@ class AuditLogController extends Controller
 
         $query = AuditLog::with('user');
 
+        // Multi-tenancy scoping for non-admin audit log viewers
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->whereHas('user', fn($q) => $q->whereIn('company_id', $assignedIds));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        }
+
         // Filters
         if ($request->has('event') && $request->event) {
             $query->where('event', $request->event);
@@ -64,8 +74,15 @@ class AuditLogController extends Controller
                 ];
             });
 
-        // Get users for filter
-        $users = \App\Models\User::orderBy('name')->get(['id', 'name', 'email']);
+        // Get users for filter (tenant-scoped for non-admins)
+        if ($user->isAdmin()) {
+            $users = \App\Models\User::orderBy('name')->get(['id', 'name', 'email']);
+        } else {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $users = $assignedIds->isNotEmpty()
+                ? \App\Models\User::whereIn('company_id', $assignedIds)->orderBy('name')->get(['id', 'name', 'email'])
+                : collect();
+        }
 
         return Inertia::render('AuditLogs/Index', [
             'auditLogs' => $auditLogs,
@@ -84,6 +101,13 @@ class AuditLogController extends Controller
         }
 
         $auditLog->load('user', 'auditable');
+
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if (!$auditLog->user || !$assignedIds->contains((int) $auditLog->user->company_id)) {
+                abort(403, 'Unauthorized access to audit log of another branch.');
+            }
+        }
 
         return Inertia::render('AuditLogs/Show', [
             'auditLog' => $auditLog,

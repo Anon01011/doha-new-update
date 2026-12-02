@@ -43,7 +43,7 @@ class PinLoginController extends Controller
                 'name'         => $user->name,
                 'email_masked' => $maskedEmail,
                 'role'         => strtoupper($user->role ?? 'EMPLOYEE'),
-                'image'        => $user->image ? asset('storage/' . $user->image) : null,
+                'image'        => null, // Avatars under /storage require authentication; omit on unauthenticated PIN view
                 'device_name'  => $device->device_name,
             ];
         }

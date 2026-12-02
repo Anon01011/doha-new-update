@@ -13,10 +13,19 @@ class StoreProjectRequest extends FormRequest
     public function authorize(): bool
     {
         $user = Auth::user();
-        if ($user && ($user->isEmployee() || $user->role === 'employee')) {
+        if (!$user) {
             return false;
         }
-        return true;
+
+        if ($user->isAdmin() || $user->isHR() || $user->isManager() || $user->hasPermission('manage-projects') || $user->hasPermission('create-projects')) {
+            $branchId = $this->input('branch_id');
+            if (!$user->isAdmin() && $branchId && !$user->canAccessCompany($branchId)) {
+                return false;
+            }
+            return true;
+        }
+
+        return false;
     }
 
     /**

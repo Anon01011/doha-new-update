@@ -22,7 +22,9 @@ export default function Index({
     const { auth, appSettings } = usePage().props;
     const user = auth?.user || {};
     const canManagePayroll = user.role === 'admin' || (user.permissions && user.permissions.includes('manage-payroll'));
+    const canApprovePayroll = user.role === 'admin' || (user.permissions && (user.permissions.includes('approve-salary-postings') || user.permissions.includes('manage-payroll')));
     const { code: currency } = resolveCurrency({ appSettings });
+    const [searchQuery, setSearchQuery] = useState('');
 
     const [modal, setModal] = useState({
         show: false,
@@ -165,12 +167,30 @@ export default function Index({
         });
     };
 
+    const sumComponentMap = (value) => {
+        if (!value) return 0;
+        if (typeof value === 'number' || typeof value === 'string') {
+            return parseFloat(value) || 0;
+        }
+        return Object.values(value).reduce((sum, amt) => sum + (parseFloat(amt) || 0), 0);
+    };
+
+    const filteredPostings = (salaryPostings?.data || []).filter((posting) => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return true;
+        const empName = String(posting.employee?.name || '').toLowerCase();
+        const empCode = String(posting.employee?.employee_code || '').toLowerCase();
+        const statusText = String(posting.status || '').toLowerCase();
+        return empName.includes(q) || empCode.includes(q) || statusText.includes(q);
+    });
+
     const formatCurrency = (amount) => {
+        const num = parseFloat(amount);
         return new Intl.NumberFormat('en-US', {
             style: 'currency',
             currency: currency,
             minimumFractionDigits: 2
-        }).format(amount || 0);
+        }).format(isNaN(num) ? 0 : num);
     };
 
     const getStatusStyles = (status) => {
@@ -320,12 +340,14 @@ export default function Index({
                 {/* Filter / Controls */}
                 <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white p-3 rounded-lg border border-slate-200 shadow-sm overflow-x-auto">
                     <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-                        <div className="relative min-w-[150px]">
-                            <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300" size={11} />
+                        <div className="relative min-w-[180px]">
+                            <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={11} />
                             <input
                                 type="text"
-                                placeholder="Search records..."
-                                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 placeholder-slate-400 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 transition-all outline-none"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                placeholder="Search employee, code, status..."
+                                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 placeholder-slate-400 focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all outline-none"
                             />
                         </div>
                         <select
@@ -383,14 +405,18 @@ export default function Index({
                     </div>
 
                     <div className="flex items-center gap-2 w-full md:w-auto">
-                        {selectedIds.length > 0 && (
+                        {selectedIds.length > 0 && (canManagePayroll || canApprovePayroll) && (
                             <div className="flex items-center gap-2 bg-primary/5 px-3 py-1.5 rounded-lg border border-primary/10">
-                                <span className="text-xs font-normal text-primary">{selectedIds.length} selected</span>
-                                <button onClick={() => handleBulkAction('approve')} className="p-1.5 bg-white text-emerald-600 rounded hover:bg-emerald-50 border border-emerald-100 transition-all"><FaCheckCircle size={11} /></button>
-                                <button onClick={() => handleBulkAction('delete')} className="p-1.5 bg-white text-rose-600 rounded hover:bg-rose-50 border border-rose-100 transition-all"><FaTrash size={11} /></button>
+                                <span className="text-xs font-semibold text-primary">{selectedIds.length} selected</span>
+                                {canApprovePayroll && (
+                                    <button onClick={() => handleBulkAction('approve')} title="Bulk Approve" className="p-1.5 bg-white text-emerald-600 rounded hover:bg-emerald-50 border border-emerald-100 transition-all"><FaCheckCircle size={11} /></button>
+                                )}
+                                {canManagePayroll && (
+                                    <button onClick={() => handleBulkAction('delete')} title="Bulk Delete" className="p-1.5 bg-white text-rose-600 rounded hover:bg-rose-50 border border-rose-100 transition-all"><FaTrash size={11} /></button>
+                                )}
                             </div>
                         )}
-                        {['admin', 'hr', 'manager'].includes(userRole) && (
+                        {canManagePayroll && (
                             <div className="flex gap-2 flex-wrap md:flex-nowrap">
                                 <a
                                     href={`${route('reports.salary.export.excel')}?month=${month}&year=${year}${companyId ? `&company_id=${companyId}` : ''}${departmentId ? `&department_id=${departmentId}` : ''}`}
@@ -451,20 +477,25 @@ export default function Index({
                                     <th className="px-4 py-2.5 text-right text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-50">
-                                {salaryPostings.data.length > 0 ? (
-                                    salaryPostings.data.map((posting) => {
+                            <tbody className="divide-y divide-slate-100">
+                                {filteredPostings.length > 0 ? (
+                                    filteredPostings.map((posting) => {
                                         const statusStyle = getStatusStyles(posting.status);
+                                        const allowanceTotal = sumComponentMap(posting.allowances);
+                                        const deductionTotal = sumComponentMap(posting.deductions) + (parseFloat(posting.leave_deduction) || 0);
+                                        const overtimeTotal = parseFloat(posting.overtime_amount) || 0;
                                         return (
-                                            <tr key={posting.id} className="group hover:bg-slate-50/60 transition-colors">
-                                                <td className="px-4 py-2.5">
+                                            <tr key={posting.id} className="group hover:bg-slate-50/80 transition-colors">
+                                                <td className="px-4 py-3">
                                                     <div className="flex items-center gap-2.5">
-                                                        <input
-                                                            type="checkbox"
-                                                            className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
-                                                            checked={selectedIds.includes(posting.id)}
-                                                            onChange={() => toggleSelect(posting.id)}
-                                                        />
+                                                        {(canManagePayroll || canApprovePayroll) && (
+                                                            <input
+                                                                type="checkbox"
+                                                                className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
+                                                                checked={selectedIds.includes(posting.id)}
+                                                                onChange={() => toggleSelect(posting.id)}
+                                                            />
+                                                        )}
                                                         <Avatar
                                                             src={posting.employee?.employee_image}
                                                             name={posting.employee?.name}
@@ -472,24 +503,29 @@ export default function Index({
                                                             className="rounded-lg ring-1 ring-slate-100"
                                                         />
                                                         <div>
-                                                            <span className="text-xs font-normal text-slate-800 block leading-tight">{posting.employee?.name}</span>
-                                                            <p className="text-[10px] text-slate-400 mt-0.5">{posting.employee?.employee_code || 'N/A'}</p>
+                                                            <span className="text-xs font-semibold text-slate-800 block leading-tight">{posting.employee?.name}</span>
+                                                            <p className="text-[10px] text-slate-400 mt-0.5 font-mono">{posting.employee?.employee_code || 'N/A'}</p>
                                                         </div>
                                                     </div>
                                                 </td>
-                                                <td className="px-4 py-2.5">
-                                                    <p className="text-xs font-normal text-slate-800">{formatCurrency(posting.basic_salary)}</p>
-                                                    <p className="text-[10px] text-emerald-600 mt-0.5">+{formatCurrency(posting.allowances)} <span className="text-slate-400">allowances</span></p>
+                                                <td className="px-4 py-3">
+                                                    <p className="text-xs font-semibold tabular-nums text-slate-800">{formatCurrency(posting.basic_salary)}</p>
+                                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] mt-0.5 tabular-nums">
+                                                        <span className="text-emerald-600 font-medium">+{formatCurrency(allowanceTotal)} <span className="text-slate-400 font-normal">allowances</span></span>
+                                                        {overtimeTotal > 0 && (
+                                                            <span className="text-indigo-600 font-medium">+{formatCurrency(overtimeTotal)} OT</span>
+                                                        )}
+                                                    </div>
                                                 </td>
-                                                <td className="px-4 py-2.5">
-                                                    <span className="text-xs font-normal text-rose-600">-{formatCurrency(posting.deductions)}</span>
+                                                <td className="px-4 py-3">
+                                                    <span className="text-xs font-medium tabular-nums text-rose-600">-{formatCurrency(deductionTotal)}</span>
                                                 </td>
-                                                <td className="px-4 py-2.5">
-                                                    <span className="text-xs font-normal text-slate-800 block">{formatCurrency(posting.net_salary)}</span>
-                                                    <p className="text-[10px] text-primary mt-0.5">Ready</p>
+                                                <td className="px-4 py-3">
+                                                    <span className="text-xs font-bold tabular-nums text-slate-900 block">{formatCurrency(posting.net_salary)}</span>
+                                                    <p className="text-[10px] text-slate-400 mt-0.5">Net payable</p>
                                                 </td>
-                                                <td className="px-4 py-2.5">
-                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-normal border ${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`}>
+                                                <td className="px-4 py-3">
+                                                    <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wide border ${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`}>
                                                         {statusStyle.icon}
                                                         {posting.status}
                                                     </span>
@@ -558,16 +594,23 @@ export default function Index({
                                 Total: <span className="font-normal text-slate-600">{salaryPostings.total} records</span>
                             </p>
                             <div className="flex gap-1">
-                                {salaryPostings.links.map((link, i) => (
-                                    <Link
-                                        key={i}
-                                        href={link.url || '#'}
-                                        className={`px-3 py-1.5 rounded text-xs font-normal transition-all ${link.active ? 'bg-primary text-white shadow shadow-primary/20' :
-                                                !link.url ? 'text-slate-300 cursor-not-allowed' : 'text-slate-500 hover:bg-slate-100 hover:text-primary'
-                                            }`}
-                                        dangerouslySetInnerHTML={{ __html: link.label }}
-                                    />
-                                ))}
+                                {salaryPostings.links.map((link, i) => {
+                                    const cleanLabel = String(link.label || '')
+                                        .replace(/&laquo;/g, '«')
+                                        .replace(/&raquo;/g, '»')
+                                        .replace(/<[^>]*>/g, '');
+                                    return (
+                                        <Link
+                                            key={i}
+                                            href={link.url || '#'}
+                                            className={`px-3 py-1.5 rounded text-xs font-medium transition-all ${link.active ? 'bg-primary text-white shadow shadow-primary/20' :
+                                                !link.url ? 'text-slate-300 cursor-not-allowed' : 'text-slate-600 hover:bg-slate-100 hover:text-primary'
+                                                }`}
+                                        >
+                                            {cleanLabel}
+                                        </Link>
+                                    );
+                                })}
                             </div>
                         </div>
                     )}

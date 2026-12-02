@@ -45,7 +45,7 @@
         <tbody>
             @foreach($loans as $loan)
             <tr>
-                <td>{{ $loan->employee->name }}</td>
+                <td>{{ $loan->employee?->name ?? 'Unknown' }}</td>
                 <td>{{ ucfirst($loan->loan_type) }}</td>
                 <td class="text-right">{{ $currencySymbol }}{{ number_format($loan->amount, 2) }}</td>
                 <td class="text-right">{{ $currencySymbol }}{{ number_format($loan->interest_amount, 2) }}</td>

@@ -25,6 +25,9 @@ class LeaveRequest extends Model
         'approved_at',
         'manager_id',
         'manager_approved_at',
+        'manager_approved_by',
+        'hr_approved_by',
+        'hr_approved_at',
         'rejection_reason',
         'rejection_reason_manager',
         'rejection_reason_hr',
@@ -41,19 +44,14 @@ class LeaveRequest extends Model
         'start_date' => 'date:Y-m-d',
         'end_date' => 'date:Y-m-d',
         'days_requested' => 'decimal:2',
+        'manager_approved_at' => 'datetime',
+        'hr_approved_at' => 'datetime',
         'approved_at' => 'datetime',
         'rejected_at' => 'datetime',
     ];
-    /**
-     * Resolve route binding without the BelongsToCompany global scope so that
-     * authorized users (e.g. a reporting manager in another branch) can access
-     * a leave request belonging to a cross-branch subordinate.
-     * The controller is responsible for authorization after resolution.
-     */
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where($field ?? $this->getRouteKeyName(), $value)
+        return $this->where($field ?? $this->getRouteKeyName(), $value)
             ->firstOrFail();
     }
 
@@ -101,6 +99,16 @@ class LeaveRequest extends Model
     public function manager()
     {
         return $this->belongsTo(Employee::class, 'manager_id');
+    }
+
+    public function managerApprover()
+    {
+        return $this->belongsTo(User::class, 'manager_approved_by');
+    }
+
+    public function hrApprover()
+    {
+        return $this->belongsTo(User::class, 'hr_approved_by');
     }
 
     public function scopePending($query)

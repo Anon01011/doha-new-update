@@ -1,16 +1,17 @@
 import SettingsLayout from './SettingsLayout';
 import { useForm } from '@inertiajs/react';
+import { toSettingBool } from '@/helpers/settings';
 
 export default function TrainingSettings({ settings }) {
     const { data, setData, post, processing } = useForm({
-        certificate_auto_generation: settings.certificate_auto_generation || true,
-        minimum_attendance_percentage: settings.minimum_attendance_percentage || 80,
-        evaluation_required: settings.evaluation_required || true,
-        passing_score_percentage: settings.passing_score_percentage || 70,
-        certificate_validity_months: settings.certificate_validity_months || 12,
-        expiry_reminder_days: settings.expiry_reminder_days || 30,
-        assignment_notification: settings.assignment_notification || true,
-        session_reminder_hours: settings.session_reminder_hours || 24,
+        certificate_auto_generation: toSettingBool(settings.certificate_auto_generation, true),
+        minimum_attendance_percentage: settings.minimum_attendance_percentage ?? 80,
+        evaluation_required: toSettingBool(settings.evaluation_required, true),
+        passing_score_percentage: settings.passing_score_percentage ?? 70,
+        certificate_validity_months: settings.certificate_validity_months ?? 12,
+        expiry_reminder_days: settings.expiry_reminder_days ?? 30,
+        assignment_notification: toSettingBool(settings.assignment_notification, true),
+        session_reminder_hours: settings.session_reminder_hours ?? 24,
     });
 
     const handleSubmit = (e) => {

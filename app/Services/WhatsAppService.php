@@ -69,13 +69,8 @@ class WhatsAppService
         // Meta rejects params with newlines/tabs/4+ consecutive spaces; max ~1024 chars.
         $rosterSummary = $this->buildMetaRosterSummary($employeeRoster);
 
-        // DEBUG: Log the token prefix and suffix to verify the correct token is loaded
-        $tokenPrefix = substr($token, 0, 5);
-        $tokenSuffix = substr($token, -5);
-        Log::info("DEBUG - Sending Meta WhatsApp template with token starting with {$tokenPrefix} and ending with {$tokenSuffix}");
-
-        $response = Http::withoutVerifying()
-            ->withToken($token)
+        $response = Http::withToken($token)
+            ->timeout(20)
             ->post($url, [
                 'messaging_product' => 'whatsapp',
                 'to'                => $mobile,
@@ -187,6 +182,10 @@ class WhatsAppService
         $sender = Setting::get('whatsapp_sender_number', null, $company->id);
 
         if (!$url || !$token) return false;
+        if (!UrlSafetyService::isSafeExternalUrl($url)) {
+            Log::warning("Blocked unsafe WhatsApp API URL for company {$company->id}");
+            return false;
+        }
 
         $message = $this->buildRosterTextMessage($employee, $company, $employeeRoster, $dateRange);
 
@@ -356,6 +355,10 @@ class WhatsAppService
             Log::warning("Custom WhatsApp not configured for company {$company->id} – loan notification skipped.");
             return false;
         }
+        if (!UrlSafetyService::isSafeExternalUrl($url)) {
+            Log::warning("Blocked unsafe WhatsApp API URL for company {$company->id}");
+            return false;
+        }
 
         $response = Http::withHeaders([
             'Authorization' => 'Bearer ' . $token,
@@ -401,8 +404,8 @@ class WhatsAppService
             ? "Installment: " . number_format($installmentAmount, 2)
             : "Amount: " . number_format($loan->amount, 2) . ", Tenure: {$loan->tenure_months}m";
 
-        $response = Http::withoutVerifying()
-            ->withToken($token)
+        $response = Http::withToken($token)
+            ->timeout(20)
             ->post($url, [
                 'messaging_product' => 'whatsapp',
                 'to'                => $mobile,

@@ -65,8 +65,8 @@
         <tbody>
             @foreach($salaryPostings as $posting)
             <tr>
-                <td>{{ $posting->employee->employee_code ?? '-' }}</td>
-                <td>{{ $posting->employee->name }}</td>
+                <td>{{ $posting->employee?->employee_code ?? '-' }}</td>
+                <td>{{ $posting->employee?->name ?? 'Unknown' }}</td>
                 <td class="text-right">{{ $currencySymbol }}{{ number_format($posting->basic_salary, 2) }}</td>
                 <td class="text-right bg-emerald">
                     @php

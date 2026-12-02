@@ -18,11 +18,16 @@ class ExpenseCategoryController extends Controller
 
         $query = ExpenseCategory::with('company');
 
-        if (!$user->isAdmin() && $user->employee_id && $user->employee) {
-            $query->where(function($q) use ($user) {
-                $q->where('company_id', $user->employee->company_id)
-                  ->orWhereNull('company_id');
-            });
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isNotEmpty()) {
+                $query->where(function($q) use ($assignedIds) {
+                    $q->whereIn('company_id', $assignedIds)
+                      ->orWhereNull('company_id');
+                });
+            } else {
+                $query->whereNull('company_id');
+            }
         }
 
         if ($request->filled('search')) {
@@ -61,7 +66,19 @@ class ExpenseCategoryController extends Controller
             'company_id' => 'nullable|exists:companies,id',
         ]);
 
-        $companyId = $user->isAdmin() ? ($validated['company_id'] ?? null) : ($user->employee ? $user->employee->company_id : null);
+        if ($user->isAdmin()) {
+            $companyId = $validated['company_id'] ?? null;
+        } else {
+            $assignedIds = $user->getAssignedCompanyIds();
+            if ($assignedIds->isEmpty()) {
+                abort(403, 'Unauthorized. No assigned branch.');
+            }
+            $requestedCompanyId = isset($validated['company_id']) ? (int) $validated['company_id'] : null;
+            if ($requestedCompanyId && !$assignedIds->contains($requestedCompanyId)) {
+                abort(403, 'Unauthorized. Cannot create expense category for another branch.');
+            }
+            $companyId = $requestedCompanyId ?: $assignedIds->first();
+        }
 
         ExpenseCategory::create(array_merge($validated, [
             'company_id' => $companyId,
@@ -70,11 +87,15 @@ class ExpenseCategoryController extends Controller
         return redirect()->back()->with('success', 'Expense category created successfully.');
     }
 
-    public function update(Request $request, ExpenseCategory $category)
+    public function update(Request $request, ExpenseCategory $expenseCategory)
     {
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-expense-categories')) {
             abort(403, 'Unauthorized.');
+        }
+
+        if (!$user->isAdmin() && !$user->canAccessCompany($expenseCategory->company_id)) {
+            abort(403, 'Unauthorized access to expense category of another branch.');
         }
 
         $validated = $request->validate([
@@ -88,23 +109,35 @@ class ExpenseCategoryController extends Controller
             'company_id' => 'nullable|exists:companies,id',
         ]);
 
-        $category->update($validated);
+        if (!$user->isAdmin()) {
+            $assignedIds = $user->getAssignedCompanyIds();
+            $requestedCompanyId = isset($validated['company_id']) ? (int) $validated['company_id'] : null;
+            $validated['company_id'] = ($requestedCompanyId && $assignedIds->contains($requestedCompanyId))
+                ? $requestedCompanyId
+                : $expenseCategory->company_id;
+        }
+
+        $expenseCategory->update($validated);
 
         return redirect()->back()->with('success', 'Expense category updated successfully.');
     }
 
-    public function destroy(ExpenseCategory $category)
+    public function destroy(ExpenseCategory $expenseCategory)
     {
         $user = auth()->user();
         if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-expense-categories')) {
             abort(403, 'Unauthorized.');
         }
 
-        if ($category->claims()->exists()) {
+        if (!$user->isAdmin() && !$user->canAccessCompany($expenseCategory->company_id)) {
+            abort(403, 'Unauthorized access to expense category of another branch.');
+        }
+
+        if ($expenseCategory->claims()->exists()) {
             return redirect()->back()->with('error', 'Cannot delete category that has existing expense claims. You can deactivate it instead.');
         }
 
-        $category->delete();
+        $expenseCategory->delete();
         return redirect()->back()->with('success', 'Expense category deleted.');
     }
 }

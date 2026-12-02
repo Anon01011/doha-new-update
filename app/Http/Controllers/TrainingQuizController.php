@@ -18,7 +18,10 @@ class TrainingQuizController extends Controller
     public function store(Request $request, Training $training)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && $training->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized. Only training managers or administrators can create quizzes.');
+        }
+        if (!$user->isAdmin() && !$user->canAccessCompany($training->company_id)) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -67,8 +70,13 @@ class TrainingQuizController extends Controller
         $user = auth()->user();
         $employee = $user->employee;
 
-        if (!$user->isAdmin() && $employee && $quiz->training->company_id != $employee->company_id) {
-            abort(403, 'Unauthorized access.');
+        if (!$user->isAdmin() && $quiz->training && !$user->canAccessCompany($quiz->training->company_id)) {
+            $isAssigned = $employee && \App\Models\TrainingAssignment::where('training_id', $quiz->training_id)
+                ->where('employee_id', $employee->id)
+                ->exists();
+            if (!$isAssigned) {
+                abort(403, 'Unauthorized access.');
+            }
         }
 
         if (!$employee) {
@@ -125,7 +133,10 @@ class TrainingQuizController extends Controller
     public function destroy(TrainingQuiz $quiz)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && $user->employee_id && $quiz->training->company_id != $user->employee->company_id) {
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('manage-trainings')) {
+            abort(403, 'Unauthorized. Only training managers or administrators can delete quizzes.');
+        }
+        if (!$user->isAdmin() && $quiz->training && !$user->canAccessCompany($quiz->training->company_id)) {
             abort(403, 'Unauthorized access.');
         }
         $quiz->delete();

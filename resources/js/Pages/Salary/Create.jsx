@@ -7,6 +7,7 @@ import Modal from '@/Components/Modal';
 import { FaUser, FaCalendarAlt, FaMoneyBillWave, FaCalculator, FaPlus, FaTrash, FaArrowLeft, FaSave, FaMinus, FaInfoCircle, FaExclamationCircle, FaBuilding, FaChevronDown, FaClock, FaChartLine, FaSun, FaMoon, FaCloudSun, FaStopwatch, FaDollarSign, FaGift, FaCheckCircle, FaBriefcase } from 'react-icons/fa';
 import { resolveCurrency } from '@/helpers/currency';
 import { CurrencyPrefixedInput } from '@/helpers/currency-ui';
+import DynamicSalaryComponentsEditor from '@/Components/DynamicSalaryComponentsEditor';
 
 /** Reusable section header row for the salary detail modal */
 function SectionHeader({ icon, iconBg, iconColor, title, subtitle }) {
@@ -31,8 +32,8 @@ export default function Create({ employees, salaryComponents = [], companies = [
     const { code: currency, symbol: currency_symbol } = resolveCurrency({ appSettings });
 
     const [selectedCompany, setSelectedCompany] = useState('');
-    const [allowances, setAllowances] = useState([{ name: '', amount: '0', value_type: 'flat', percentage: '' }]);
-    const [deductions, setDeductions] = useState([{ name: '', amount: '0', value_type: 'flat', percentage: '' }]);
+    const [allowances, setAllowances] = useState([]);
+    const [deductions, setDeductions] = useState([]);
     const [isCalculating, setIsCalculating] = useState(false);
     const [calculationSummary, setCalculationSummary] = useState(null);
     const [calculationDetails, setCalculationDetails] = useState(null);
@@ -59,45 +60,29 @@ export default function Create({ employees, salaryComponents = [], companies = [
     const [employeeList, setEmployeeList] = useState(employees);
     const [isLoadingEmployees, setIsLoadingEmployees] = useState(false);
 
-    useMemo(async () => {
+    useEffect(() => {
         if (isAdminUser && selectedCompany) {
+            let active = true;
             setIsLoadingEmployees(true);
-            try {
-                const response = await window.axios.get(route('api.employees.byCompany'), {
-                    params: { company_id: selectedCompany }
+            window.axios.get(route('api.employees.byCompany'), {
+                params: { company_id: selectedCompany }
+            })
+                .then((response) => {
+                    if (active) setEmployeeList(response.data.employees);
+                })
+                .catch((error) => {
+                    console.error('Failed to fetch employees', error);
+                    if (active) setEmployeeList([]);
+                })
+                .finally(() => {
+                    if (active) setIsLoadingEmployees(false);
                 });
-                setEmployeeList(response.data.employees);
-            } catch (error) {
-                console.error("Failed to fetch employees", error);
-                setEmployeeList([]);
-            } finally {
-                setIsLoadingEmployees(false);
-            }
-        } else if (!isAdminUser) {
+            return () => { active = false; };
+        }
+        if (!isAdminUser) {
             setEmployeeList(employees);
         }
     }, [selectedCompany, isAdminUser]);
-
-    const addAllowance = () => setAllowances([...allowances, { name: '', amount: '', value_type: 'flat', percentage: '' }]);
-    const removeAllowance = (index) => {
-        const updated = allowances.filter((_, i) => i !== index);
-        setAllowances(updated);
-        syncAllowancesToData(updated);
-    };
-
-    const updateAllowance = (index, field, value) => {
-        const updated = [...allowances];
-        updated[index][field] = value;
-        if (field === 'percentage' || field === 'value_type' || field === 'amount') {
-            const basic = parseFloat(data.basic_salary) || 0;
-            if (updated[index].value_type === 'percentage') {
-                const pct = parseFloat(updated[index].percentage) || 0;
-                updated[index].amount = (basic * (pct / 100)).toFixed(2);
-            }
-        }
-        setAllowances(updated);
-        syncAllowancesToData(updated);
-    };
 
     const syncAllowancesToData = (list) => {
         const allowancesObj = {};
@@ -107,33 +92,49 @@ export default function Create({ employees, salaryComponents = [], companies = [
         setData('allowances', allowancesObj);
     };
 
-    const addDeduction = () => setDeductions([...deductions, { name: '', amount: '', value_type: 'flat', percentage: '' }]);
-    const removeDeduction = (index) => {
-        const updated = deductions.filter((_, i) => i !== index);
-        setDeductions(updated);
-        syncDeductionsToData(updated);
-    };
-
-    const updateDeduction = (index, field, value) => {
-        const updated = [...deductions];
-        updated[index][field] = value;
-        if (field === 'percentage' || field === 'value_type' || field === 'amount') {
-            const basic = parseFloat(data.basic_salary) || 0;
-            if (updated[index].value_type === 'percentage') {
-                const pct = parseFloat(updated[index].percentage) || 0;
-                updated[index].amount = (basic * (pct / 100)).toFixed(2);
-            }
-        }
-        setDeductions(updated);
-        syncDeductionsToData(updated);
-    };
-
     const syncDeductionsToData = (list) => {
         const deductionsObj = {};
         list.forEach((d) => {
             if (d.name && d.amount) deductionsObj[d.name] = parseFloat(d.amount) || 0;
         });
         setData('deductions', deductionsObj);
+    };
+
+    const handleAllowancesChange = (nextList) => {
+        setAllowances(nextList);
+        syncAllowancesToData(nextList);
+    };
+
+    const handleDeductionsChange = (nextList) => {
+        setDeductions(nextList);
+        syncDeductionsToData(nextList);
+    };
+
+    const handleBasicSalaryChange = (nextVal) => {
+        const basic = parseFloat(nextVal) || 0;
+        const recompute = (rows) => rows.map((row) => (
+            row.value_type === 'percentage'
+                ? { ...row, amount: ((basic * (parseFloat(row.percentage) || 0)) / 100).toFixed(2) }
+                : row
+        ));
+        const nextAllowances = recompute(allowances);
+        const nextDeductions = recompute(deductions);
+        setAllowances(nextAllowances);
+        setDeductions(nextDeductions);
+        const allowancesObj = {};
+        nextAllowances.forEach((a) => {
+            if (a.name && a.amount) allowancesObj[a.name] = parseFloat(a.amount) || 0;
+        });
+        const deductionsObj = {};
+        nextDeductions.forEach((d) => {
+            if (d.name && d.amount) deductionsObj[d.name] = parseFloat(d.amount) || 0;
+        });
+        setData((prev) => ({
+            ...prev,
+            basic_salary: nextVal,
+            allowances: allowancesObj,
+            deductions: deductionsObj,
+        }));
     };
 
     const handleAutoCalculate = async (forceEmployeeId = null, forceMonth = null, forceYear = null) => {
@@ -348,203 +349,77 @@ export default function Create({ employees, salaryComponents = [], companies = [
                                 Basic Salary Details
                             </h3>
 
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-                                <div className="space-y-3">
-                                    <label className="text-[10px] font-normal text-slate-500 uppercase tracking-[0.2em] ml-1">Basic Salary</label>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                <div className="space-y-2">
+                                    <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wider ml-0.5">Basic Salary</label>
                                     <CurrencyPrefixedInput
                                         value={data.basic_salary}
-                                        onChange={(e) => setData('basic_salary', e.target.value)}
+                                        onChange={(e) => handleBasicSalaryChange(e.target.value)}
                                         symbol={currency_symbol}
                                         code={currency}
-                                        className="bg-slate-50/50 border border-slate-100 rounded-lg focus-within:ring-1 focus-within:ring-primary focus-within:border-primary transition-all"
-                                        prefixClassName="text-[10px] font-normal text-slate-400 pl-5 pr-1"
-                                        inputClassName="w-full pr-5 py-3.5 text-[11px] font-normal uppercase tracking-normal"
+                                        className="bg-slate-50/70 border border-slate-200 rounded-xl focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-500 transition-all"
+                                        prefixClassName="text-xs font-semibold text-slate-500 pl-4 pr-1"
+                                        inputClassName="w-full pr-4 py-3 text-sm font-semibold tabular-nums text-slate-900"
                                         inputProps={{ required: true }}
                                     />
                                 </div>
-                                <div className="space-y-3">
-                                    <label className="text-[10px] font-normal text-slate-500 uppercase tracking-[0.2em] ml-1 text-emerald-600">Overtime</label>
+                                <div className="space-y-2">
+                                    <label className="text-[11px] font-semibold uppercase tracking-wider ml-0.5 text-emerald-700">Overtime Addition</label>
                                     <CurrencyPrefixedInput
                                         value={data.overtime_amount}
                                         onChange={(e) => setData('overtime_amount', e.target.value)}
                                         symbol={currency_symbol}
                                         code={currency}
-                                        className="bg-emerald-50/10 border border-emerald-100/50 rounded-lg focus-within:ring-1 focus-within:ring-primary focus-within:border-primary transition-all"
-                                        prefixClassName="text-[10px] font-normal text-emerald-300 pl-5 pr-1"
-                                        inputClassName="w-full pr-5 py-3.5 text-[11px] font-normal uppercase tracking-normal text-emerald-700"
+                                        className="bg-emerald-50/30 border border-emerald-200/80 rounded-xl focus-within:ring-2 focus-within:ring-emerald-500/20 focus-within:border-emerald-500 transition-all"
+                                        prefixClassName="text-xs font-semibold text-emerald-600 pl-4 pr-1"
+                                        inputClassName="w-full pr-4 py-3 text-sm font-semibold tabular-nums text-emerald-700"
                                     />
                                 </div>
-                                <div className="space-y-3">
-                                    <label className="text-[10px] font-normal text-slate-500 uppercase tracking-[0.2em] ml-1 text-rose-600">Leave Deduction</label>
+                                <div className="space-y-2">
+                                    <label className="text-[11px] font-semibold uppercase tracking-wider ml-0.5 text-rose-700">Leave Deduction</label>
                                     <CurrencyPrefixedInput
                                         value={data.leave_deduction}
                                         onChange={(e) => setData('leave_deduction', e.target.value)}
                                         symbol={currency_symbol}
                                         code={currency}
-                                        className="bg-rose-50/10 border border-rose-100/50 rounded-lg focus-within:ring-1 focus-within:ring-primary focus-within:border-primary transition-all"
-                                        prefixClassName="text-[10px] font-normal text-rose-300 pl-5 pr-1"
-                                        inputClassName="w-full pr-5 py-3.5 text-[11px] font-normal uppercase tracking-normal text-rose-700"
+                                        className="bg-rose-50/30 border border-rose-200/80 rounded-xl focus-within:ring-2 focus-within:ring-rose-500/20 focus-within:border-rose-500 transition-all"
+                                        prefixClassName="text-xs font-semibold text-rose-600 pl-4 pr-1"
+                                        inputClassName="w-full pr-4 py-3 text-sm font-semibold tabular-nums text-rose-700"
                                     />
                                 </div>
                             </div>
 
                             {/* Dynamic Allowances */}
-                            <div className="space-y-4 pt-6 border-t border-slate-50">
-                                <div className="flex items-center justify-between">
-                                    <h4 className="text-[11px] font-normal text-slate-900 uppercase tracking-normal flex items-center gap-2">
-                                        <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></span>
-                                        Allowances
-                                    </h4>
-                                    <button type="button" onClick={addAllowance} className="px-4 py-2 bg-emerald-50 text-emerald-600 rounded-lg text-[9px] font-normal uppercase tracking-normal hover:bg-emerald-100 border border-emerald-100 transition-all">+ Add Allowance</button>
-                                </div>
-                                <div className="space-y-3">
-                                    {allowances.map((a, i) => (
-                                        <div key={i} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 bg-slate-50/50 rounded-lg border border-slate-100 group">
-                                            <div className="md:col-span-4">
-                                                <select
-                                                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal uppercase tracking-normal outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all"
-                                                    onChange={(e) => {
-                                                        const val = e.target.value;
-                                                        const updated = [...allowances];
-                                                        if (val === 'custom') {
-                                                            updated[i] = { ...updated[i], name: '', value_type: 'flat', percentage: '' };
-                                                        } else {
-                                                            const comp = salaryComponents.find(c => c.name === val);
-                                                            if (comp) {
-                                                                updated[i].name = comp.name;
-                                                                updated[i].value_type = comp.value_type || 'flat';
-                                                                if (comp.value_type === 'percentage') {
-                                                                    updated[i].percentage = comp.default_amount;
-                                                                    const basic = parseFloat(data.basic_salary) || 0;
-                                                                    updated[i].amount = (basic * (parseFloat(comp.default_amount) / 100)).toFixed(2);
-                                                                } else {
-                                                                    updated[i].amount = comp.default_amount?.toString() || "0";
-                                                                    updated[i].percentage = '';
-                                                                }
-                                                            }
-                                                        }
-                                                        setAllowances(updated); syncAllowancesToData(updated);
-                                                    }}
-                                                    value={salaryComponents.some(c => c.name === a.name) ? a.name : (a.name ? 'custom' : '')}
-                                                >
-                                                    <option value="">SELECT ALLOWANCE...</option>
-                                                    {salaryComponents.filter(c => c.type === 'allowance').map(c => <option key={c.id} value={c.name}>{c.name.toUpperCase()}</option>)}
-                                                    <option value="custom">CUSTOM ALLOWANCE</option>
-                                                </select>
-                                            </div>
-                                            <div className="md:col-span-3">
-                                                <input
-                                                    type="text" placeholder="ALLOWANCE NAME"
-                                                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal uppercase tracking-normal outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all"
-                                                    value={a.name}
-                                                    onChange={(e) => updateAllowance(i, 'name', e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="md:col-span-4 flex items-center gap-2">
-                                                <select
-                                                    className="w-20 px-2 py-2.5 bg-white border border-slate-200 rounded-lg text-[9px] font-normal uppercase outline-none"
-                                                    value={a.value_type}
-                                                    onChange={(e) => updateAllowance(i, 'value_type', e.target.value)}
-                                                >
-                                                    <option value="flat">FLAT</option>
-                                                    <option value="percentage">% PCT</option>
-                                                </select>
-                                                <input
-                                                    type="number" step="0.01"
-                                                    className="flex-1 px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal outline-none focus:ring-1 focus:ring-primary focus:border-primary"
-                                                    value={a.value_type === 'percentage' ? a.percentage : a.amount}
-                                                    onChange={(e) => updateAllowance(i, a.value_type === 'percentage' ? 'percentage' : 'amount', e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="md:col-span-1 flex items-center justify-end">
-                                                <button type="button" onClick={() => removeAllowance(i)} className="p-2 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"><FaTrash size={12} /></button>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
+                            <div className="pt-6 border-t border-slate-100">
+                                <DynamicSalaryComponentsEditor
+                                    type="allowance"
+                                    items={allowances}
+                                    onChange={handleAllowancesChange}
+                                    salaryComponents={salaryComponents}
+                                    basicSalary={data.basic_salary}
+                                    currencySymbol={currency_symbol}
+                                    formatCurrency={formatCurrency}
+                                />
                             </div>
 
                             {/* Dynamic Deductions */}
-                            <div className="space-y-4 pt-6 border-t border-slate-50">
-                                <div className="flex items-center justify-between">
-                                    <h4 className="text-[11px] font-normal text-slate-900 uppercase tracking-normal flex items-center gap-2">
-                                        <span className="w-1.5 h-1.5 bg-rose-500 rounded-full"></span>
-                                        Deductions
-                                    </h4>
-                                    <button type="button" onClick={addDeduction} className="px-4 py-2 bg-rose-50 text-rose-600 rounded-lg text-[9px] font-normal uppercase tracking-normal hover:bg-rose-100 border border-rose-100 transition-all">+ Add Deduction</button>
-                                </div>
-                                <div className="space-y-3">
-                                    {deductions.map((d, i) => (
-                                        <div key={i} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 bg-slate-50/50 rounded-lg border border-slate-100 group">
-                                            <div className="md:col-span-4">
-                                                <select
-                                                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal uppercase tracking-normal outline-none"
-                                                    onChange={(e) => {
-                                                        const val = e.target.value;
-                                                        const updated = [...deductions];
-                                                        if (val === 'custom') {
-                                                            updated[i] = { ...updated[i], name: '', value_type: 'flat', percentage: '' };
-                                                        } else {
-                                                            const comp = salaryComponents.find(c => c.name === val);
-                                                            if (comp) {
-                                                                updated[i].name = comp.name;
-                                                                updated[i].value_type = comp.value_type || 'flat';
-                                                                if (comp.value_type === 'percentage') {
-                                                                    updated[i].percentage = comp.default_amount;
-                                                                    const basic = parseFloat(data.basic_salary) || 0;
-                                                                    updated[i].amount = (basic * (parseFloat(comp.default_amount) / 100)).toFixed(2);
-                                                                } else {
-                                                                    updated[i].amount = comp.default_amount?.toString() || "0";
-                                                                    updated[i].percentage = '';
-                                                                }
-                                                            }
-                                                        }
-                                                        setDeductions(updated); syncDeductionsToData(updated);
-                                                    }}
-                                                    value={salaryComponents.some(c => c.name === d.name) ? d.name : (d.name ? 'custom' : '')}
-                                                >
-                                                    <option value="">SELECT DEDUCTION...</option>
-                                                    {salaryComponents.filter(c => c.type === 'deduction').map(c => <option key={c.id} value={c.name}>{c.name.toUpperCase()}</option>)}
-                                                    <option value="custom">CUSTOM DEDUCTION</option>
-                                                </select>
-                                            </div>
-                                            <div className="md:col-span-3">
-                                                <input
-                                                    type="text" placeholder="DEDUCTION NAME"
-                                                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal uppercase outline-none"
-                                                    value={d.name}
-                                                    onChange={(e) => updateDeduction(i, 'name', e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="md:col-span-4 flex items-center gap-2">
-                                                <select
-                                                    className="w-20 px-2 py-2.5 bg-white border border-slate-200 rounded-lg text-[9px] font-normal uppercase outline-none"
-                                                    value={d.value_type}
-                                                    onChange={(e) => updateDeduction(i, 'value_type', e.target.value)}
-                                                >
-                                                    <option value="flat">FLAT</option>
-                                                    <option value="percentage">% PCT</option>
-                                                </select>
-                                                <input
-                                                    type="number" step="0.01"
-                                                    className="flex-1 px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-normal outline-none"
-                                                    value={d.value_type === 'percentage' ? d.percentage : d.amount}
-                                                    onChange={(e) => updateDeduction(i, d.value_type === 'percentage' ? 'percentage' : 'amount', e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="md:col-span-1 flex items-center justify-end">
-                                                <button type="button" onClick={() => removeDeduction(i)} className="p-2 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"><FaTrash size={12} /></button>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
+                            <div className="pt-6 border-t border-slate-100">
+                                <DynamicSalaryComponentsEditor
+                                    type="deduction"
+                                    items={deductions}
+                                    onChange={handleDeductionsChange}
+                                    salaryComponents={salaryComponents}
+                                    basicSalary={data.basic_salary}
+                                    currencySymbol={currency_symbol}
+                                    formatCurrency={formatCurrency}
+                                />
                             </div>
                         </div>
                     </div>
 
                     {/* Fiscal Analytics Sidebar */}
                     <div className="space-y-6 sticky top-6">
-                        <div className="bg-slate-900 rounded-lg p-6 text-white shadow-2xl shadow-slate-200 relative overflow-hidden group">
+                        <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 rounded-2xl p-6 text-white shadow-xl shadow-slate-200 relative overflow-hidden group">
                             <div className="absolute top-0 right-0 p-12 text-white opacity-10 group-hover:scale-110 transition-transform">
                                 <FaChartLine size={120} />
                             </div>

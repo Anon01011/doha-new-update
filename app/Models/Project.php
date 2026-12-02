@@ -56,14 +56,34 @@ class Project extends Model
     }
 
     /**
-     * Resolve route binding without the BelongsToCompany global scope so that
-     * authorized project members across branches can access the project.
-     * The controller performs authorization after resolution.
+     * Resolve project within the active BelongsToCompany scope, or if the
+     * authenticated user is explicitly a project member / creator.
      */
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->withoutGlobalScope('company')
-            ->where($field ?? $this->getRouteKeyName(), $value)
-            ->firstOrFail();
+        $column = $field ?? $this->getRouteKeyName();
+        $scoped = $this->where($column, $value)->first();
+        if ($scoped) {
+            return $scoped;
+        }
+
+        $user = \Illuminate\Support\Facades\Auth::user();
+        if ($user) {
+            $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+            $memberRecord = $this->withoutGlobalScope('company')
+                ->where($column, $value)
+                ->where(function ($q) use ($user, $empId) {
+                    $q->where('created_by', $user->id);
+                    if ($empId) {
+                        $q->orWhereHas('members', fn($m) => $m->where('employee_id', $empId));
+                    }
+                })
+                ->first();
+            if ($memberRecord) {
+                return $memberRecord;
+            }
+        }
+
+        abort(404);
     }
 }

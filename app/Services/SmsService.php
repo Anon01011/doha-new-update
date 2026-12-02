@@ -86,6 +86,10 @@ class SmsService
                     }
 
                     $url = rtrim($baseUrl, '/') . '/sms/2/text/advanced';
+                    if (!UrlSafetyService::isSafeExternalUrl($url)) {
+                        Log::warning("[{$context}] Blocked unsafe InfoBip base URL for company {$companyId}");
+                        return false;
+                    }
                     $response = Http::withHeaders([
                         'Authorization' => 'App ' . $apiKey,
                         'Content-Type'  => 'application/json',
@@ -114,6 +118,10 @@ class SmsService
 
                     if (!$smsUrl || !$smsToken) {
                         Log::info("[{$context}] Custom SMS API not configured for company {$companyId}, skipping.");
+                        return false;
+                    }
+                    if (!UrlSafetyService::isSafeExternalUrl($smsUrl)) {
+                        Log::warning("[{$context}] Blocked unsafe custom SMS API URL for company {$companyId}");
                         return false;
                     }
 

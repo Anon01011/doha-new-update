@@ -37,6 +37,9 @@ class PayrollService
 
         foreach ($employee->salaryStructures as $structure) {
             $component = $structure->component;
+            if (!$component) {
+                continue;
+            }
 
             $calculatedAmount = $structure->value_type === 'percentage'
                 ? ($basicSalary * ($structure->amount / 100))
@@ -133,15 +136,13 @@ class PayrollService
 
         $hourlyRate = $this->getHourlyRate($employee);
 
-        // Iterate every calendar day in the month
-        // Resolve off-days once (for the start of the month) — valid for a full payroll month
-        $resolvedOffDayNames = $this->weeklyOffService->getWeeklyOffDaysForEmployee($employee, $startDate);
+        // Iterate every calendar day in the month cleanly honoring mid-month weekly off changes
         $current = $startDate->copy();
         while ($current->lte($endDate)) {
             $dateStr = $current->toDateString();
             $attendance = $attendanceByDate[$dateStr] ?? null;
 
-            $isWeeklyOffDay = in_array($current->format('l'), $resolvedOffDayNames);
+            $isWeeklyOffDay = $this->weeklyOffService->isWeeklyOff($employee, $current);
             $isHoliday = isset($holidayDates[$dateStr]);
 
             if ($isWeeklyOffDay) {
