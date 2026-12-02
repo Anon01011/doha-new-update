@@ -52,7 +52,7 @@ export default function Attendance({ attendances, summary, startDate, endDate, c
     // Remove deselected company employees
     useEffect(() => {
         if (filters.company_id && filters.company_id.length > 0) {
-            const allowedEmpIds = employees
+            const allowedEmpIds = (employees || [])
                 .filter(emp => filters.company_id.includes(String(emp.company_id)))
                 .map(emp => String(emp.id));
             const newEmployeeIds = filters.employee_id.filter(id => allowedEmpIds.includes(id));

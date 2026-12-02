@@ -40,86 +40,43 @@ class ReportController extends Controller
 
     public function attendance(Request $request)
     {
-        $startDate = $request->query('start_date', now()->startOfMonth()->toDateString());
-        $endDate = $request->query('end_date', now()->endOfMonth()->toDateString());
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
-
+        $context = $this->buildAttendanceReportContext($request);
         $user = auth()->user();
-        $query = EmployeeAttendance::with(['employee', 'company'])
-            ->whereBetween('date', [$startDate, $endDate]);
+        $attendances = $context['attendances'];
+        $summary = $context['summary'];
+        $companyIds = $context['companyIds'];
 
-        $companyIds = [];
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
+        $companies = $user->isAdmin()
+            ? Company::orderBy('name')->get(['id', 'name'])
+            : ($context['accessibleCompanyIds']->isNotEmpty()
+                ? Company::withoutGlobalScope('company')->whereIn('id', $context['accessibleCompanyIds'])->orderBy('name')->get(['id', 'name'])
+                : collect());
+
+        $employees = $user->isAdmin()
+            ? Employee::withoutGlobalScope('company')->orderBy('name')->get(['id', 'name', 'company_id'])
+            : Employee::withoutGlobalScope('company')->where(function ($q) use ($user) {
+                $assigned = $user->getAssignedCompanyIds();
+                $subs = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+                if ($assigned->isNotEmpty()) {
+                    $q->whereIn('company_id', $assigned);
                 }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
+                if ($subs->isNotEmpty()) {
+                    $q->orWhereIn('id', $subs);
                 }
-            });
-            $companyIds = $assignedCompanyIds->all();
-        } elseif (!empty($companyId) && $user->isAdmin()) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereIn('company_id', $companyIds);
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
-        $attendances = $this->normalizeAttendanceCollection($query->orderBy('date')->get(), !empty($companyIds) ? reset($companyIds) : null);
-
-        // Calculate date range days
-        $daysCount = ($startDate && $endDate) ? (Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1) : 0;
-
-        // Calculate summary (including weekly off and leave)
-        $summary = [
-            'total_days' => $daysCount,
-            'total_records' => $attendances->count(),
-            'present' => $attendances->whereIn('attendance', ['Present', 'Late'])->count(),
-            'late' => $attendances->where('attendance', 'Late')->count(),
-            'absent' => $attendances->where('attendance', 'Absent')->count(),
-            'leave' => $attendances->whereIn('attendance', ['Leave', 'Sick Leave', 'Annual Leave'])->count(),
-            'weekly_off' => $attendances->where('attendance', 'Weekly Off')->count(),
-            'half_day' => $attendances->where('attendance', 'Half Day')->count(),
-            'total_hours' => round($attendances->sum('hours_worked'), 2),
-            'total_ot_hours' => round($attendances->sum('ot'), 2),
-            'total_ot_amount' => round($attendances->sum('ot_amt'), 2),
-        ];
+                if ($assigned->isEmpty() && $subs->isEmpty()) {
+                    $q->whereRaw('1 = 0');
+                }
+            })->orderBy('name')->get(['id', 'name', 'company_id']);
 
         return Inertia::render('Reports/Attendance', [
             'attendances' => $attendances,
             'summary' => $summary,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
-            'companyId' => $companyId,
-            'employeeId' => $employeeId,
-            'companies' => $user->isAdmin() ? Company::orderBy('name')->get(['id', 'name']) : [],
-            'employees' => $user->isAdmin()
-                ? (!empty($companyIds)
-                    ? Employee::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-                    : [])
-                : Employee::withoutGlobalScope('company')->where(function ($q) use ($user) {
-                    $assigned = $user->getAssignedCompanyIds();
-                    $subs = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-                    if ($assigned->isNotEmpty()) {
-                        $q->whereIn('company_id', $assigned);
-                    }
-                    if ($subs->isNotEmpty()) {
-                        $q->orWhereIn('id', $subs);
-                    }
-                })->orderBy('name')->get(['id', 'name', 'company_id']),
+            'startDate' => $context['startDate'],
+            'endDate' => $context['endDate'],
+            'companyId' => $context['companyId'],
+            'employeeId' => $context['employeeId'],
+            'companies' => $companies,
+            'employees' => $employees,
             'settings' => [
                 'standard_working_hours' => Setting::get('standard_working_hours', 9, !empty($companyIds) ? reset($companyIds) : null)
             ],
@@ -619,7 +576,7 @@ class ReportController extends Controller
     {
         $user = auth()->user();
 
-        if ($user && $user->role !== 'admin' && $user->employee_id && $user->employee) {
+        if ($user && !$user->isAdmin() && $user->employee_id && $user->employee) {
             return $user->employee->company_id;
         }
 
@@ -635,37 +592,83 @@ class ReportController extends Controller
         return $user && $user->company_id ? $user->company_id : null;
     }
 
-    public function attendanceExportPdf(Request $request)
+    /**
+     * Build scoped attendance query results, summary stats, and normalized filter inputs
+     * shared across the Attendance report view and PDF/Excel exports.
+     */
+    private function buildAttendanceReportContext(Request $request, bool $withDepartment = false): array
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
+        $startDate = $request->query('start_date') ?: now()->startOfMonth()->toDateString();
+        $endDate = $request->query('end_date') ?: now()->endOfMonth()->toDateString();
         $companyId = $request->query('company_id');
         $employeeId = $request->query('employee_id');
-        $reportType = $request->query('report_type', 'detail');
 
         $user = auth()->user();
-        $query = EmployeeAttendance::with(['employee', 'company'])
+        $relations = [
+            'employee' => function ($q) use ($withDepartment) {
+                $q->withoutGlobalScope('company');
+                if ($withDepartment) {
+                    $q->with('department');
+                }
+            },
+            'company' => fn ($q) => $q->withoutGlobalScope('company'),
+        ];
+
+        $query = EmployeeAttendance::withoutGlobalScope('company')
+            ->with($relations)
             ->whereBetween('date', [$startDate, $endDate]);
 
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
-        } elseif (!empty($companyId) && $user->role === 'admin') {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereIn('company_id', $companyIds);
+        $requestedCompanyIds = [];
+        if (!empty($companyId)) {
+            $rawCompanyIds = is_array($companyId) ? $companyId : explode(',', (string) $companyId);
+            $requestedCompanyIds = array_values(array_filter($rawCompanyIds));
+        }
+
+        $companyIds = [];
+        $accessibleCompanyIds = collect();
+
+        if (!$user->isAdmin()) {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+
+            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
+                if ($assignedCompanyIds->isNotEmpty()) {
+                    $q->whereIn('company_id', $assignedCompanyIds);
+                }
+                if ($subordinateIds->isNotEmpty()) {
+                    $q->orWhereIn('employee_id', $subordinateIds);
+                }
+                if ($assignedCompanyIds->isEmpty() && $subordinateIds->isEmpty()) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+
+            if (!empty($requestedCompanyIds)) {
+                $query->whereIn('company_id', $requestedCompanyIds);
             }
+
+            $subordinateCompanyIds = $subordinateIds->isNotEmpty()
+                ? Employee::withoutGlobalScope('company')->whereIn('id', $subordinateIds)->pluck('company_id')->filter()
+                : collect();
+            $accessibleCompanyIds = $assignedCompanyIds->merge($subordinateCompanyIds)->unique()->values();
+            $companyIds = !empty($requestedCompanyIds) ? $requestedCompanyIds : $assignedCompanyIds->all();
+        } elseif (!empty($requestedCompanyIds)) {
+            $companyIds = $requestedCompanyIds;
+            $query->whereIn('company_id', $companyIds);
         }
 
         if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
+            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', (string) $employeeId);
+            $employeeIds = array_values(array_filter($employeeIds));
             if (!empty($employeeIds)) {
                 $query->whereIn('employee_id', $employeeIds);
             }
         }
 
-        $attendances = $this->normalizeAttendanceCollection($query->orderBy('date')->get(), !empty($companyIds) ? reset($companyIds) : null);
+        $attendances = $this->normalizeAttendanceCollection(
+            $query->orderBy('date')->get(),
+            !empty($companyIds) ? reset($companyIds) : null
+        );
 
         $daysCount = ($startDate && $endDate) ? (Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1) : 0;
 
@@ -683,13 +686,71 @@ class ReportController extends Controller
             'total_ot_amount' => round($attendances->sum('ot_amt'), 2),
         ];
 
-        $currencyCompanyId = $this->resolveCurrencyCompanyId($companyId);
-
-        $pdf = Pdf::loadView('reports.attendance', [
-            'attendances' => $attendances,
-            'summary' => $summary,
+        return [
             'startDate' => $startDate,
             'endDate' => $endDate,
+            'companyId' => $companyId,
+            'employeeId' => $employeeId,
+            'companyIds' => $companyIds,
+            'requestedCompanyIds' => $requestedCompanyIds,
+            'accessibleCompanyIds' => $accessibleCompanyIds,
+            'attendances' => $attendances,
+            'summary' => $summary,
+        ];
+    }
+
+    /**
+     * Safely compute total elapsed, break, and incomplete hours for an attendance record.
+     */
+    private function computeAttendanceTimeMetrics(EmployeeAttendance $attendance, float $stdHours): array
+    {
+        $workedHours = floatval($attendance->hours_worked ?: 0);
+        $totalHours = 0;
+        $elapsedMins = 0;
+
+        if ($attendance->from_time && $attendance->to_time) {
+            try {
+                $from = Carbon::parse($attendance->from_time);
+                $to = Carbon::parse($attendance->to_time);
+                $totalHours = round($to->diffInMinutes($from) / 60, 2);
+            } catch (\Throwable $e) {
+                $totalHours = 0;
+            }
+
+            $fromParts = explode(':', (string) $attendance->from_time);
+            $toParts = explode(':', (string) $attendance->to_time);
+            if (count($fromParts) >= 2 && count($toParts) >= 2) {
+                $fromMin = intval($fromParts[0]) * 60 + intval($fromParts[1]);
+                $toMin = intval($toParts[0]) * 60 + intval($toParts[1]);
+                $elapsedMins = $toMin >= $fromMin ? ($toMin - $fromMin) : (($toMin + 1440) - $fromMin);
+            }
+        }
+
+        $workedMins = round($workedHours * 60);
+        $diffMins = $elapsedMins > $workedMins ? ($elapsedMins - $workedMins) : 0;
+        $breakMins = max(intval($attendance->total_break_minutes ?: 0), $diffMins > 2 ? $diffMins : 0);
+        $breakHours = round($breakMins / 60, 2);
+        $incompleteHours = $workedHours < $stdHours ? round($stdHours - $workedHours, 2) : 0;
+
+        return [
+            'workedHours' => $workedHours,
+            'totalHours' => $totalHours,
+            'breakHours' => $breakHours,
+            'incompleteHours' => $incompleteHours,
+        ];
+    }
+
+    public function attendanceExportPdf(Request $request)
+    {
+        $context = $this->buildAttendanceReportContext($request);
+        $reportType = $request->query('report_type', 'detail');
+        $currencyCompanyId = $this->resolveCurrencyCompanyId($context['companyId']);
+
+        $pdf = Pdf::loadView('reports.attendance', [
+            'attendances' => $context['attendances'],
+            'summary' => $context['summary'],
+            'startDate' => $context['startDate'],
+            'endDate' => $context['endDate'],
             'reportType' => $reportType,
             'settings' => $this->getReportSettings(),
             'currencyCode' => CurrencyService::code($currencyCompanyId),
@@ -702,36 +763,15 @@ class ReportController extends Controller
 
     public function attendanceExportExcel(Request $request)
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
+        $context = $this->buildAttendanceReportContext($request, true);
+        $startDate = $context['startDate'];
+        $endDate = $context['endDate'];
+        $employeeId = $context['employeeId'];
+        $requestedCompanyIds = $context['requestedCompanyIds'];
+        $attendances = $context['attendances'];
         $reportType = $request->query('report_type', 'detail');
 
         $user = auth()->user();
-        $query = EmployeeAttendance::with(['employee.department', 'company'])
-            ->whereBetween('date', [$startDate, $endDate]);
-
-        if ($user->role !== 'admin' && $user->employee_id) {
-            $query->where('company_id', $user->employee->company_id);
-        } elseif (!empty($companyId) && $user->role === 'admin') {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereIn('company_id', $companyIds);
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
-        $attendances = $this->normalizeAttendanceCollection($query->orderBy('date')->get(), !empty($companyIds) ? reset($companyIds) : null);
-
         $spreadsheet = new Spreadsheet();
 
         if ($reportType === 'overtime') {
@@ -746,9 +786,9 @@ class ReportController extends Controller
             $row = 2;
             foreach ($attendances->where('ot', '>', 0) as $attendance) {
                 $sheet->setCellValue('A' . $row, $attendance->date);
-                $sheet->setCellValue('B' . $row, $attendance->employee->employee_code ?? '-');
-                $sheet->setCellValue('C' . $row, $attendance->employee->name);
-                $sheet->setCellValue('D' . $row, $attendance->company->name);
+                $sheet->setCellValue('B' . $row, $attendance->employee?->employee_code ?? '-');
+                $sheet->setCellValue('C' . $row, $attendance->employee?->name ?? 'Unknown');
+                $sheet->setCellValue('D' . $row, $attendance->company?->name ?? '-');
                 $sheet->setCellValue('E' . $row, $attendance->normal_hours ?: 8);
                 $sheet->setCellValue('F' . $row, $attendance->hours_worked);
                 $sheet->setCellValue('G' . $row, $attendance->ot);
@@ -796,19 +836,34 @@ class ReportController extends Controller
             }
         } else {
             // Eager load employees that match current filter (avoid N+1)
-            $employeeQuery = Employee::with(['weeklyOffs', 'company', 'department']);
-            if ($user->role !== 'admin' && $user->employee_id) {
-                $employeeQuery->where('company_id', $user->employee->company_id);
-            } elseif (!empty($companyId) && $user->role === 'admin') {
-                $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-                $companyIds = array_filter($companyIds);
-                if (!empty($companyIds)) {
-                    $employeeQuery->whereIn('company_id', $companyIds);
+            $employeeQuery = Employee::withoutGlobalScope('company')->with([
+                'weeklyOffs',
+                'company' => fn ($q) => $q->withoutGlobalScope('company'),
+                'department' => fn ($q) => $q->withoutGlobalScope('company'),
+            ]);
+            if (!$user->isAdmin()) {
+                $assigned = $user->getAssignedCompanyIds();
+                $subs = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+                $employeeQuery->where(function ($q) use ($assigned, $subs) {
+                    if ($assigned->isNotEmpty()) {
+                        $q->whereIn('company_id', $assigned);
+                    }
+                    if ($subs->isNotEmpty()) {
+                        $q->orWhereIn('id', $subs);
+                    }
+                    if ($assigned->isEmpty() && $subs->isEmpty()) {
+                        $q->whereRaw('1 = 0');
+                    }
+                });
+                if (!empty($requestedCompanyIds)) {
+                    $employeeQuery->whereIn('company_id', $requestedCompanyIds);
                 }
+            } elseif (!empty($requestedCompanyIds)) {
+                $employeeQuery->whereIn('company_id', $requestedCompanyIds);
             }
             if ($employeeId) {
-                $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-                $employeeIds = array_filter($employeeIds);
+                $employeeIds = is_array($employeeId) ? $employeeId : explode(',', (string) $employeeId);
+                $employeeIds = array_values(array_filter($employeeIds));
                 if (!empty($employeeIds)) {
                     $employeeQuery->whereIn('id', $employeeIds);
                 }
@@ -865,29 +920,13 @@ class ReportController extends Controller
             foreach ($attendances as $attendance) {
                 $dayOfWeek = strtoupper(Carbon::parse($attendance->date)->format('l'));
                 $emp = $attendance->employee;
-                $stdHours = $attendance->normal_hours ?: ($emp && $emp->department ? $emp->department->getWorkingHours($attendance->company_id) : Setting::get('standard_working_hours', 9, $attendance->company_id, $emp ? $emp->department_id : null));
-                $workedHours = floatval($attendance->hours_worked ?: 0);
+                $stdHours = floatval($attendance->normal_hours ?: ($emp && $emp->department ? $emp->department->getWorkingHours($attendance->company_id) : Setting::get('standard_working_hours', 9, $attendance->company_id, $emp ? $emp->department_id : null)));
+                $metrics = $this->computeAttendanceTimeMetrics($attendance, $stdHours);
+                $workedHours = $metrics['workedHours'];
                 $otHours = floatval($attendance->ot ?: 0);
-
-                $totalHours = 0;
-                $elapsedMins = 0;
-                if ($attendance->from_time && $attendance->to_time) {
-                    $from = Carbon::parse($attendance->from_time);
-                    $to = Carbon::parse($attendance->to_time);
-                    $totalHours = round($to->diffInMinutes($from) / 60, 2);
-
-                    $fromParts = explode(':', $attendance->from_time);
-                    $toParts = explode(':', $attendance->to_time);
-                    $fromMin = intval($fromParts[0]) * 60 + intval($fromParts[1]);
-                    $toMin = intval($toParts[0]) * 60 + intval($toParts[1]);
-                    $elapsedMins = $toMin >= $fromMin ? ($toMin - $fromMin) : (($toMin + 1440) - $fromMin);
-                }
-
-                $workedMins = round($workedHours * 60);
-                $diffMins = $elapsedMins > $workedMins ? ($elapsedMins - $workedMins) : 0;
-                $breakMins = max(intval($attendance->total_break_minutes ?: 0), $diffMins > 2 ? $diffMins : 0);
-                $breakHours = round($breakMins / 60, 2);
-                $incompleteHours = $workedHours < $stdHours ? round($stdHours - $workedHours, 2) : 0;
+                $totalHours = $metrics['totalHours'];
+                $breakHours = $metrics['breakHours'];
+                $incompleteHours = $metrics['incompleteHours'];
 
                 // Status mapping
                 $rawStatus = $attendance->attendance;
@@ -909,10 +948,10 @@ class ReportController extends Controller
                 $sheet1->setCellValue('A' . $row1, $attendance->date);
                 $sheet1->setCellValue('B' . $row1, $dayOfWeek);
                 $sheet1->setCellValue('C' . $row1, floatval($stdHours));
-                $sheet1->setCellValue('D' . $row1, $attendance->employee->employee_code ?? '-');
-                $sheet1->setCellValue('E' . $row1, $attendance->employee->name);
-                $sheet1->setCellValue('F' . $row1, $attendance->company->name ?? '-');
-                $sheet1->setCellValue('G' . $row1, $attendance->employee->department->name ?? '-');
+                $sheet1->setCellValue('D' . $row1, $attendance->employee?->employee_code ?? '-');
+                $sheet1->setCellValue('E' . $row1, $attendance->employee?->name ?? 'Unknown');
+                $sheet1->setCellValue('F' . $row1, $attendance->company?->name ?? '-');
+                $sheet1->setCellValue('G' . $row1, $attendance->employee?->department?->name ?? '-');
                 $sheet1->setCellValue('H' . $row1, $workedHours);
                 $sheet1->setCellValue('I' . $row1, $otHours);
                 $sheet1->setCellValue('J' . $row1, $attendance->from_time ?: '');
@@ -1067,29 +1106,12 @@ class ReportController extends Controller
 
                     $attendance = $attendanceMap[$emp->id][$dateStr] ?? null;
                     if ($attendance) {
-                        $stdHours = $attendance->normal_hours ?: $stdHours;
-                        $workedHours = floatval($attendance->hours_worked ?: 0);
+                        $stdHours = floatval($attendance->normal_hours ?: $stdHours);
+                        $metrics = $this->computeAttendanceTimeMetrics($attendance, $stdHours);
+                        $workedHours = $metrics['workedHours'];
                         $otHours = floatval($attendance->ot ?: 0);
-
-                        $totalHours = 0;
-                        $elapsedMins = 0;
-                        if ($attendance->from_time && $attendance->to_time) {
-                            $from = Carbon::parse($attendance->from_time);
-                            $to = Carbon::parse($attendance->to_time);
-                            $totalHours = round($to->diffInMinutes($from) / 60, 2);
-
-                            $fromParts = explode(':', $attendance->from_time);
-                            $toParts = explode(':', $attendance->to_time);
-                            $fromMin = intval($fromParts[0]) * 60 + intval($fromParts[1]);
-                            $toMin = intval($toParts[0]) * 60 + intval($toParts[1]);
-                            $elapsedMins = $toMin >= $fromMin ? ($toMin - $fromMin) : (($toMin + 1440) - $fromMin);
-                        }
-
-                        $workedMins = round($workedHours * 60);
-                        $diffMins = $elapsedMins > $workedMins ? ($elapsedMins - $workedMins) : 0;
-                        $breakMins = max(intval($attendance->total_break_minutes ?: 0), $diffMins > 2 ? $diffMins : 0);
-                        $breakHours = round($breakMins / 60, 2);
-                        $incompleteHours = $workedHours < $stdHours ? round($stdHours - $workedHours, 2) : 0;
+                        $breakHours = $metrics['breakHours'];
+                        $incompleteHours = $metrics['incompleteHours'];
 
                         $totalWorkedHours += $workedHours;
                         $totalOvertime += $otHours;
@@ -1384,12 +1406,16 @@ class ReportController extends Controller
         }
 
         $writer = new Xlsx($spreadsheet);
-        $fileName = 'attendance_report_' . now()->format('YmdHis') . '.xlsx';
+        $fileName = $reportType . '_report_' . now()->format('YmdHis') . '.xlsx';
 
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="' . $fileName . '"');
+        ob_start();
         $writer->save('php://output');
-        exit;
+        $content = ob_get_clean();
+
+        return response($content, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
+        ]);
     }
 
     public function leaveExportPdf(Request $request)

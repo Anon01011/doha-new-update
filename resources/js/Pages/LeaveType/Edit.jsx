@@ -461,12 +461,17 @@ export default function Edit({
                         </div>
 
                         {hasErrors && (
-                            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
+                            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 space-y-1.5">
                                 <p className="flex items-center gap-2 text-xs font-semibold text-rose-700">
                                     <FaInfoCircle size={12} />
                                     {Object.keys(errors).length} field(s) need
                                     attention
                                 </p>
+                                <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-rose-600">
+                                    {Object.entries(errors).map(([field, msg]) => (
+                                        <li key={field}>{msg}</li>
+                                    ))}
+                                </ul>
                             </div>
                         )}
 

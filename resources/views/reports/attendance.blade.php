@@ -69,9 +69,9 @@
                     $otHours = $empAttendances->sum('ot');
                 @endphp
                 <tr>
-                    <td>{{ $first->employee->employee_code ?? '-' }}</td>
-                    <td>{{ $first->employee->name }}</td>
-                    <td>{{ $first->company->name }}</td>
+                    <td>{{ $first->employee?->employee_code ?? '-' }}</td>
+                    <td>{{ $first->employee?->name ?? 'Unknown' }}</td>
+                    <td>{{ $first->company?->name ?? '-' }}</td>
                     <td>{{ $empAttendances->count() }}</td>
                     <td>{{ $present }}</td>
                     <td>{{ $absent }}</td>
@@ -101,8 +101,8 @@
             @foreach($attendances->where('ot', '>', 0) as $attendance)
             <tr>
                 <td>{{ \Carbon\Carbon::parse($attendance->date)->format('d M Y') }}</td>
-                <td>{{ $attendance->employee->employee_code ?? '-' }}</td>
-                <td>{{ $attendance->employee->name }}</td>
+                <td>{{ $attendance->employee?->employee_code ?? '-' }}</td>
+                <td>{{ $attendance->employee?->name ?? 'Unknown' }}</td>
                 <td>{{ $attendance->normal_hours ?: 8 }}</td>
                 <td>{{ $attendance->hours_worked }}</td>
                 <td>{{ $attendance->ot }}</td>
@@ -148,8 +148,8 @@
             @endphp
             <tr>
                 <td>{{ \Carbon\Carbon::parse($attendance->date)->format('d M Y') }}</td>
-                <td>{{ $attendance->employee->employee_code ?? '-' }}</td>
-                <td>{{ $attendance->employee->name }}</td>
+                <td>{{ $attendance->employee?->employee_code ?? '-' }}</td>
+                <td>{{ $attendance->employee?->name ?? 'Unknown' }}</td>
                 <td>
                     <span class="{{ $attendance->attendance === 'Present' ? 'bg-emerald' : ($attendance->attendance === 'Absent' ? 'bg-rose' : 'bg-sky') }}">
                         {{ $attendance->attendance }}

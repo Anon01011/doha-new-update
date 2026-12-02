@@ -63,11 +63,7 @@ class LeaveTypeController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:255|unique:leave_types,code',
-            'company_id' => [
-                \Illuminate\Validation\Rule::requiredIf(fn() => $user->isAdmin()),
-                'nullable',
-                'exists:companies,id',
-            ],
+            'company_id' => 'nullable|exists:companies,id',
             'max_days_per_year' => 'required|integer|min:0',
             'min_notice_days' => 'nullable|integer|min:0|max:365',
             'carry_forward_allowed' => 'boolean',
@@ -170,11 +166,7 @@ class LeaveTypeController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:255|unique:leave_types,code,' . $leaveType->id,
-            'company_id' => [
-                \Illuminate\Validation\Rule::requiredIf(fn() => $user->isAdmin()),
-                'nullable',
-                'exists:companies,id',
-            ],
+            'company_id' => 'nullable|exists:companies,id',
             'max_days_per_year' => 'required|integer|min:0',
             'min_notice_days' => 'nullable|integer|min:0|max:365',
             'carry_forward_allowed' => 'boolean',
