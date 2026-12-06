@@ -4,15 +4,31 @@ import { useState } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiDollarSign, FiClock, FiCheckCircle, FiAlertCircle } from 'react-icons/fi';
 import { resolveCurrency } from '@/helpers/currency';
 import { formatDate } from '@/helpers/dateHelpers';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 
-export default function Advance({ advances, summary, startDate, endDate, status }) {
+export default function Advance({
+    advances,
+    summary,
+    startDate,
+    endDate,
+    status,
+    companyId,
+    departmentId,
+    employeeId,
+    companies = [],
+    departments = [],
+    employees = [],
+}) {
     const { appSettings } = usePage().props;
     const { formatter: formatCurrency } = resolveCurrency({ appSettings });
     const today = new Date().toLocaleDateString('en-CA');
     const [filters, setFilters] = useState({
         start_date: startDate || '',
         end_date: endDate || '',
-        status: status || ''
+        status: status || '',
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
 
     const handleFilter = () => {
@@ -20,7 +36,7 @@ export default function Advance({ advances, summary, startDate, endDate, status 
     };
 
     const handleExport = (type) => {
-        const queryParams = new URLSearchParams(filters).toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.advance.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -69,7 +85,7 @@ export default function Advance({ advances, summary, startDate, endDate, status 
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Filter Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-7 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Start Date</label>
                             <input
@@ -104,6 +120,13 @@ export default function Advance({ advances, summary, startDate, endDate, status 
                                 <option value="rejected">Rejected</option>
                             </select>
                         </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

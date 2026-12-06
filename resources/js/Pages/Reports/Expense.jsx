@@ -10,6 +10,7 @@ import {
 import { useCurrency } from '@/helpers/currency';
 import { useCurrencyLabel } from '@/helpers/currency-ui';
 import { formatDate } from '@/helpers/dateHelpers';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 
 export default function ExpenseReport({
     claims = [],
@@ -22,33 +23,44 @@ export default function ExpenseReport({
     year,
     month,
     companyId,
+    departmentId,
+    employeeId,
     categoryId,
     status,
     reportType: initialReportType = 'all',
     companies = [],
     categories = [],
     departments = [],
+    employees = [],
 }) {
-    const [selectedYear, setSelectedYear] = useState(year || new Date().getFullYear());
-    const [selectedMonth, setSelectedMonth] = useState(month || '');
-    const [selectedCompany, setSelectedCompany] = useState(companyId || '');
-    const [selectedCategory, setSelectedCategory] = useState(categoryId || '');
-    const [selectedStatus, setSelectedStatus] = useState(status || '');
     const [activeTab, setActiveTab] = useState(initialReportType || 'all'); // all, employee, department, category, pending, rejected, reimbursement, violations, trend, project
+    const [filters, setFilters] = useState({
+        year: year || new Date().getFullYear(),
+        month: month ? String(month) : '',
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
+        category_id: categoryId ? String(categoryId) : '',
+        status: status || '',
+    });
 
     const handleFilter = (e) => {
         e.preventDefault();
         router.get(route('reports.expense'), {
-            year: selectedYear,
-            month: selectedMonth,
-            company_id: selectedCompany,
-            category_id: selectedCategory,
-            status: selectedStatus,
+            ...filters,
             report_type: activeTab,
         }, {
             preserveState: true,
             replace: true,
         });
+    };
+
+    const getExportUrl = (type) => {
+        const params = appendReportFilterParams(new URLSearchParams(), {
+            ...filters,
+            report_type: activeTab,
+        });
+        return `${route(`reports.expense.export.${type}`)}?${params.toString()}`;
     };
 
     const { code: currencyCode, symbol: currencySymbol, format: formatCurrency } = useCurrency();
@@ -101,14 +113,18 @@ export default function ExpenseReport({
 
                     <div className="flex items-center gap-2">
                         <a
-                            href={route('reports.expense.export.excel', { year: selectedYear, month: selectedMonth, company_id: selectedCompany })}
+                            href={getExportUrl('excel')}
+                            target="_blank"
+                            rel="noreferrer"
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
                         >
                             <FiDownload className="w-3.5 h-3.5" />
                             Export Excel
                         </a>
                         <a
-                            href={route('reports.expense.export.pdf', { year: selectedYear, month: selectedMonth, company_id: selectedCompany })}
+                            href={getExportUrl('pdf')}
+                            target="_blank"
+                            rel="noreferrer"
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
                         >
                             <FiDownload className="w-3.5 h-3.5" />
@@ -170,59 +186,83 @@ export default function ExpenseReport({
                 </div>
 
                 {/* Filter Toolbar */}
-                <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm">
-                    <form onSubmit={handleFilter} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                        <select
-                            value={selectedYear}
-                            onChange={(e) => setSelectedYear(e.target.value)}
-                            className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-1 focus:ring-primary focus:bg-white"
-                        >
-                            {[2024, 2025, 2026, 2027].map((y) => (
-                                <option key={y} value={y}>{y}</option>
-                            ))}
-                        </select>
-
-                        <select
-                            value={selectedMonth}
-                            onChange={(e) => setSelectedMonth(e.target.value)}
-                            className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-1 focus:ring-primary focus:bg-white"
-                        >
-                            <option value="">Full Year (All Months)</option>
-                            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                                <option key={m} value={m}>{new Date(2000, m - 1, 1).toLocaleString('default', { month: 'long' })}</option>
-                            ))}
-                        </select>
-
-                        {companies.length > 0 && (
+                <div className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm">
+                    <form onSubmit={handleFilter} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+                        <div className="space-y-2">
+                            <label className="block text-[11px] font-medium text-slate-500 uppercase tracking-normal ml-1">Year</label>
                             <select
-                                value={selectedCompany}
-                                onChange={(e) => setSelectedCompany(e.target.value)}
-                                className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-1 focus:ring-primary focus:bg-white"
+                                value={filters.year}
+                                onChange={(e) => setFilters({ ...filters, year: e.target.value })}
+                                className="w-full py-2.5 px-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-primary focus:bg-white"
                             >
-                                <option value="">All Companys / Branches</option>
-                                {companies.map((co) => (
-                                    <option key={co.id} value={co.id}>{co.name}</option>
+                                {[2024, 2025, 2026, 2027].map((y) => (
+                                    <option key={y} value={y}>{y}</option>
                                 ))}
                             </select>
-                        )}
+                        </div>
 
-                        <select
-                            value={selectedCategory}
-                            onChange={(e) => setSelectedCategory(e.target.value)}
-                            className="w-full py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-1 focus:ring-primary focus:bg-white"
-                        >
-                            <option value="">All Categories</option>
-                            {categories.map((c) => (
-                                <option key={c.id} value={c.id}>{c.name}</option>
-                            ))}
-                        </select>
+                        <div className="space-y-2">
+                            <label className="block text-[11px] font-medium text-slate-500 uppercase tracking-normal ml-1">Month</label>
+                            <select
+                                value={filters.month}
+                                onChange={(e) => setFilters({ ...filters, month: e.target.value })}
+                                className="w-full py-2.5 px-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-primary focus:bg-white"
+                            >
+                                <option value="">Full Year (All Months)</option>
+                                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                                    <option key={m} value={m}>{new Date(2000, m - 1, 1).toLocaleString('default', { month: 'long' })}</option>
+                                ))}
+                            </select>
+                        </div>
 
-                        <button
-                            type="submit"
-                            className="w-full py-2 px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold transition-colors"
-                        >
-                            Generate Report
-                        </button>
+                        <div className="space-y-2">
+                            <label className="block text-[11px] font-medium text-slate-500 uppercase tracking-normal ml-1">Category</label>
+                            <select
+                                value={filters.category_id}
+                                onChange={(e) => setFilters({ ...filters, category_id: e.target.value })}
+                                className="w-full py-2.5 px-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-primary focus:bg-white"
+                            >
+                                <option value="">All Categories</option>
+                                {categories.map((c) => (
+                                    <option key={c.id} value={c.id}>{c.name}</option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="space-y-2">
+                            <label className="block text-[11px] font-medium text-slate-500 uppercase tracking-normal ml-1">Status</label>
+                            <select
+                                value={filters.status}
+                                onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+                                className="w-full py-2.5 px-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-primary focus:bg-white"
+                            >
+                                <option value="">All Statuses</option>
+                                <option value="submitted">Submitted</option>
+                                <option value="manager_approved">Manager Approved</option>
+                                <option value="finance_approved">Finance Approved</option>
+                                <option value="paid">Paid</option>
+                                <option value="rejected">Rejected</option>
+                                <option value="returned_to_employee">Returned</option>
+                            </select>
+                        </div>
+
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                            compactLabel={true}
+                        />
+
+                        <div>
+                            <button
+                                type="submit"
+                                className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-sm font-medium transition-colors"
+                            >
+                                Generate Report
+                            </button>
+                        </div>
                     </form>
                 </div>
 

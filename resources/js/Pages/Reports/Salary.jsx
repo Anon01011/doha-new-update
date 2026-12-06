@@ -3,92 +3,28 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState, useEffect } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiDollarSign, FiUsers, FiPlusCircle, FiMinusCircle } from 'react-icons/fi';
 import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 import { resolveCurrency } from '@/helpers/currency';
 
 export default function Salary({ salaryPostings, summary, month, year, companyId, companies, departments = [], departmentId, employees, employeeId }) {
     const { appSettings } = usePage().props;
     const { code: currency } = resolveCurrency({ appSettings });
     const [filters, setFilters] = useState({
-        month: month 
-            ? (Array.isArray(month) ? month.map(String) : [String(month)]) 
+        month: month
+            ? (Array.isArray(month) ? month.map(String) : [String(month)])
             : [String(new Date().getMonth() + 1)],
         year: year || new Date().getFullYear(),
-        company_id: companyId 
-            ? (Array.isArray(companyId) ? companyId.map(String) : [String(companyId)])
-            : [],
-        department_id: departmentId
-            ? (Array.isArray(departmentId) ? departmentId.map(String) : [String(departmentId)])
-            : [],
-        employee_id: employeeId 
-            ? (Array.isArray(employeeId) ? employeeId.map(String) : [String(employeeId)])
-            : []
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
-
-    // Filter departments based on selected company_id
-    const filteredDepartments = (() => {
-        if (!departments) return [];
-        if (!filters.company_id || filters.company_id.length === 0) {
-            return departments;
-        }
-        return departments.filter(d => filters.company_id.includes(String(d.company_id)));
-    })();
-
-    // Filter employees based on selected company_id and department_id
-    const filteredEmployees = (() => {
-        if (!employees) return [];
-        let list = employees;
-        if (filters.company_id && filters.company_id.length > 0) {
-            list = list.filter(emp => filters.company_id.includes(String(emp.company_id)));
-        }
-        if (filters.department_id && filters.department_id.length > 0) {
-            list = list.filter(emp => filters.department_id.includes(String(emp.department_id)));
-        }
-        return list;
-    })();
-
-    // Remove any selected department IDs that do not belong to selected companies
-    useEffect(() => {
-        if (filters.company_id && filters.company_id.length > 0) {
-            const allowedDeptIds = departments
-                .filter(d => filters.company_id.includes(String(d.company_id)))
-                .map(d => String(d.id));
-            const newDeptIds = filters.department_id.filter(id => allowedDeptIds.includes(id));
-            if (newDeptIds.length !== filters.department_id.length) {
-                setFilters(prev => ({ ...prev, department_id: newDeptIds }));
-            }
-        }
-    }, [filters.company_id, departments]);
-
-    // Remove any selected employee IDs that do not belong to selected companies/departments
-    useEffect(() => {
-        const allowedEmpIds = employees
-            .filter(emp => {
-                const matchesCompany = !filters.company_id || filters.company_id.length === 0 || filters.company_id.includes(String(emp.company_id));
-                const matchesDept = !filters.department_id || filters.department_id.length === 0 || filters.department_id.includes(String(emp.department_id));
-                return matchesCompany && matchesDept;
-            })
-            .map(emp => String(emp.id));
-        
-        const newEmployeeIds = filters.employee_id.filter(id => allowedEmpIds.includes(id));
-        if (newEmployeeIds.length !== filters.employee_id.length) {
-            setFilters(prev => ({ ...prev, employee_id: newEmployeeIds }));
-        }
-    }, [filters.company_id, filters.department_id, employees]);
 
     const handleFilter = () => {
         router.get(route('reports.salary'), filters, { preserveState: true });
     };
 
     const handleExport = (type) => {
-        const params = new URLSearchParams();
-        Object.entries(filters).forEach(([key, value]) => {
-            if (Array.isArray(value)) {
-                value.forEach(v => params.append(`${key}[]`, v));
-            } else {
-                params.append(key, value);
-            }
-        });
-        const queryParams = params.toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.salary.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -168,33 +104,13 @@ export default function Salary({ salaryPostings, summary, month, year, companyId
                                 ))}
                             </select>
                         </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Branch</label>
-                            <MultiCheckboxSelect
-                                value={filters.company_id}
-                                options={companies?.map(c => ({ value: String(c.id), label: c.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, company_id: vals })}
-                                placeholder="Select Branches"
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Department</label>
-                            <MultiCheckboxSelect
-                                value={filters.department_id}
-                                options={filteredDepartments?.map(d => ({ value: String(d.id), label: d.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, department_id: vals })}
-                                placeholder="Select Departments"
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Employee</label>
-                            <MultiCheckboxSelect
-                                value={filters.employee_id}
-                                options={filteredEmployees?.map(emp => ({ value: String(emp.id), label: emp.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, employee_id: vals })}
-                                placeholder="Select Employees"
-                            />
-                        </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

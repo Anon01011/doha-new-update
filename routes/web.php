@@ -37,6 +37,7 @@ Route::middleware('auth')->group(function () {
     // Admin, HR, and Manager only routes
     Route::middleware('role:admin,hr,manager')->group(function () {
         Route::post('employees/bulk-transfer', [EmployeeController::class, 'bulkTransfer'])->name('employees.bulk-transfer');
+        Route::post('employees/bulk-weekly-off', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'bulkStore'])->name('employees.bulk-weekly-off');
         Route::post('employees/{employee}/approve', [EmployeeController::class, 'approve'])->name('employees.approve');
         Route::post('employees/{employee}/unlock', [EmployeeController::class, 'unlockProfile'])->name('employees.unlock');
         Route::get('employees/export', [EmployeeController::class, 'export'])->name('employees.export');

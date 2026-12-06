@@ -2,16 +2,27 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router } from '@inertiajs/react';
 import { useState, Fragment } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiBarChart2, FiUserCheck, FiTrendingUp, FiAlertCircle, FiChevronRight } from 'react-icons/fi';
-import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 import { formatDate } from '@/helpers/dateHelpers';
 
-export default function Evaluation({ evaluations, summary, month, year, companyId, companies }) {
+export default function Evaluation({
+    evaluations,
+    summary,
+    month,
+    year,
+    companyId,
+    departmentId,
+    employeeId,
+    companies = [],
+    departments = [],
+    employees = [],
+}) {
     const [filters, setFilters] = useState({
-        month: month || new Date().getMonth() + 1,
+        month: month ?? new Date().getMonth() + 1,
         year: year || new Date().getFullYear(),
-        company_id: companyId 
-            ? (Array.isArray(companyId) ? companyId.map(String) : [String(companyId)])
-            : [],
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
 
     const handleFilter = () => {
@@ -19,15 +30,7 @@ export default function Evaluation({ evaluations, summary, month, year, companyI
     };
 
     const handleExport = (type) => {
-        const params = new URLSearchParams();
-        Object.entries(filters).forEach(([key, value]) => {
-            if (Array.isArray(value)) {
-                value.forEach(v => params.append(`${key}[]`, v));
-            } else {
-                params.append(key, value);
-            }
-        });
-        const queryParams = params.toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.evaluation.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -102,7 +105,7 @@ export default function Evaluation({ evaluations, summary, month, year, companyI
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Analytical Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Period</label>
                             <select
@@ -110,6 +113,7 @@ export default function Evaluation({ evaluations, summary, month, year, companyI
                                 onChange={(e) => setFilters({ ...filters, month: e.target.value })}
                                 className="w-full rounded-xl border-slate-200 focus:border-primary focus:ring-primary text-sm bg-slate-50/50 font-normal"
                             >
+                                <option value="0">All Months</option>
                                 {months.map(m => (
                                     <option key={m.value} value={m.value}>{m.label}</option>
                                 ))}
@@ -127,15 +131,14 @@ export default function Evaluation({ evaluations, summary, month, year, companyI
                                 ))}
                             </select>
                         </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Organization Branch</label>
-                            <MultiCheckboxSelect
-                                value={filters.company_id}
-                                options={companies?.map(c => ({ value: String(c.id), label: c.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, company_id: vals })}
-                                placeholder="Select Branches"
-                            />
-                        </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                            branchLabel="Organization Branch"
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

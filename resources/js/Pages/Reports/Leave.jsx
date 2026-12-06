@@ -3,14 +3,32 @@ import { Head, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiCalendar, FiClock, FiCheckCircle, FiXCircle } from 'react-icons/fi';
 import { formatDate, todayInputDate } from '@/helpers/dateHelpers';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 
-export default function Leave({ leaveRequests, summary, startDate, endDate, status, leaveTypeId, leaveTypes }) {
+export default function Leave({
+    leaveRequests,
+    summary,
+    startDate,
+    endDate,
+    status,
+    leaveTypeId,
+    leaveTypes,
+    companyId,
+    departmentId,
+    employeeId,
+    companies = [],
+    departments = [],
+    employees = [],
+}) {
     const today = todayInputDate();
     const [filters, setFilters] = useState({
         start_date: startDate || '',
         end_date: endDate || '',
         status: status || '',
-        leave_type_id: leaveTypeId || ''
+        leave_type_id: leaveTypeId || '',
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
 
     const handleFilter = () => {
@@ -18,7 +36,7 @@ export default function Leave({ leaveRequests, summary, startDate, endDate, stat
     };
 
     const handleExport = (type) => {
-        const queryParams = new URLSearchParams(filters).toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.leave.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -72,7 +90,7 @@ export default function Leave({ leaveRequests, summary, startDate, endDate, stat
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-5 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-5 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Start Date</label>
                             <input
@@ -120,6 +138,13 @@ export default function Leave({ leaveRequests, summary, startDate, endDate, stat
                                 ))}
                             </select>
                         </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

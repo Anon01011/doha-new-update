@@ -3,7 +3,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState, useEffect } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiClock, FiCheckCircle, FiXCircle, FiCalendar, FiTrendingUp, FiAlertCircle } from 'react-icons/fi';
 import { resolveCurrency } from '@/helpers/currency';
-import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 import { toInputDate, formatDate } from '@/helpers/dateHelpers';
 
 // Helper: OT color badge class
@@ -24,7 +24,7 @@ function fmtHours(decimalHours) {
     return `${m}m`;
 }
 
-export default function Attendance({ attendances, summary, startDate, endDate, companyId, employeeId, companies, employees, settings }) {
+export default function Attendance({ attendances, summary, startDate, endDate, companyId, departmentId, employeeId, companies, departments = [], employees, settings }) {
     const { appSettings } = usePage().props;
     const { code: currency } = resolveCurrency({ appSettings });
     const [activeTab, setActiveTab] = useState('detail');
@@ -34,33 +34,10 @@ export default function Attendance({ attendances, summary, startDate, endDate, c
     const [filters, setFilters] = useState({
         start_date: startDate || toInputDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
         end_date: endDate || toInputDate(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0)),
-        company_id: companyId
-            ? (Array.isArray(companyId) ? companyId.map(String) : [String(companyId)])
-            : [],
-        employee_id: employeeId
-            ? (Array.isArray(employeeId) ? employeeId.map(String) : [String(employeeId)])
-            : []
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
-
-    // Filter employees based on selected company_id
-    const filteredEmployees = (() => {
-        if (!employees) return [];
-        if (!filters.company_id || filters.company_id.length === 0) return employees;
-        return employees.filter(emp => filters.company_id.includes(String(emp.company_id)));
-    })();
-
-    // Remove deselected company employees
-    useEffect(() => {
-        if (filters.company_id && filters.company_id.length > 0) {
-            const allowedEmpIds = (employees || [])
-                .filter(emp => filters.company_id.includes(String(emp.company_id)))
-                .map(emp => String(emp.id));
-            const newEmployeeIds = filters.employee_id.filter(id => allowedEmpIds.includes(id));
-            if (newEmployeeIds.length !== filters.employee_id.length) {
-                setFilters(prev => ({ ...prev, employee_id: newEmployeeIds }));
-            }
-        }
-    }, [filters.company_id, employees]);
 
     // Helper to accurately get overtime hours for an attendance record
     const getRecordOt = (att) => {
@@ -122,14 +99,7 @@ export default function Attendance({ attendances, summary, startDate, endDate, c
     };
 
     const handleExport = (type) => {
-        const params = new URLSearchParams();
-        Object.entries(filters).forEach(([key, value]) => {
-            if (Array.isArray(value)) {
-                value.forEach(v => params.append(`${key}[]`, v));
-            } else {
-                params.append(key, value);
-            }
-        });
+        const params = appendReportFilterParams(new URLSearchParams(), filters);
         params.append('report_type', activeTab);
         window.open(`${route(`reports.attendance.export.${type}`)}?${params.toString()}`, '_blank');
     };
@@ -217,7 +187,7 @@ export default function Attendance({ attendances, summary, startDate, endDate, c
                         <h3 className="text-base font-normal text-slate-800">Filter Parameters</h3>
                         <span className="ml-auto text-xs text-slate-400 font-normal">Standard working hours: <span className="font-bold text-slate-600">{stdHours}h</span></span>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-5 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Start Date</label>
                             <input type="date" value={filters.start_date} max={today} onChange={(e) => setFilters({ ...filters, start_date: e.target.value })} className="w-full rounded-xl border-slate-200 focus:border-primary focus:ring-primary text-sm bg-slate-50/50" />
@@ -226,14 +196,13 @@ export default function Attendance({ attendances, summary, startDate, endDate, c
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">End Date</label>
                             <input type="date" value={filters.end_date} max={today} onChange={(e) => setFilters({ ...filters, end_date: e.target.value })} className="w-full rounded-xl border-slate-200 focus:border-primary focus:ring-primary text-sm bg-slate-50/50" />
                         </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Branch</label>
-                            <MultiCheckboxSelect value={filters.company_id} options={companies?.map(c => ({ value: String(c.id), label: c.name })) || []} onChange={(vals) => setFilters({ ...filters, company_id: vals })} placeholder="All Branches" />
-                        </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Employee</label>
-                            <MultiCheckboxSelect value={filters.employee_id} options={filteredEmployees.map(emp => ({ value: String(emp.id), label: emp.name }))} onChange={(vals) => setFilters({ ...filters, employee_id: vals })} placeholder="All Employees" />
-                        </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button onClick={handleFilter} className="w-full bg-primary text-white py-2.5 rounded-xl text-sm font-normal hover:brightness-110 shadow-lg shadow-primary/20 active:scale-95 transition-all">
                                 Apply Filter

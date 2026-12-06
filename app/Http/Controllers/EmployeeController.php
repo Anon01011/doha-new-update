@@ -195,7 +195,7 @@ class EmployeeController extends Controller
             $query->where('company_id', $request->company_id);
         }
 
-        $employeesQuery = $query->with(['department', 'company', 'user.roles']);
+        $employeesQuery = $query->with(['department', 'company', 'user.roles', 'weeklyOffs']);
         if ($filter === 'new_hires' || $status === 'new_hires') {
             $employees = $employeesQuery->orderBy('joined_date', 'desc')
                 ->paginate(50)
@@ -469,13 +469,20 @@ class EmployeeController extends Controller
                 }
             }
 
-            // Sync Weekly Offs
-            if (isset($validated['weekly_offs'])) {
+            // Sync Weekly Offs (deduplicated by day + normalized effective_date)
+            if (!empty($validated['weekly_offs'])) {
+                $seenOffs = [];
                 foreach ($validated['weekly_offs'] as $off) {
                     if (!empty($off['weekly_off_day']) && !empty($off['effective_date'])) {
+                        $effDate = \Carbon\Carbon::parse($off['effective_date'])->toDateString();
+                        $pairKey = $off['weekly_off_day'] . '|' . $effDate;
+                        if (isset($seenOffs[$pairKey])) {
+                            continue;
+                        }
+                        $seenOffs[$pairKey] = true;
                         $employee->weeklyOffs()->create([
                             'weekly_off_day' => $off['weekly_off_day'],
-                            'effective_date' => $off['effective_date'],
+                            'effective_date' => $effDate,
                         ]);
                     }
                 }
@@ -1231,14 +1238,21 @@ class EmployeeController extends Controller
                 }
             }
 
-            // Sync Weekly Offs
-            if (isset($validated['weekly_offs'])) {
+            // Sync Weekly Offs (also when Edit form explicitly clears all weekly offs via sync_weekly_offs)
+            if (isset($validated['weekly_offs']) || $request->boolean('sync_weekly_offs')) {
                 $employee->weeklyOffs()->delete();
-                foreach ($validated['weekly_offs'] as $off) {
+                $seenOffs = [];
+                foreach (($validated['weekly_offs'] ?? []) as $off) {
                     if (!empty($off['weekly_off_day']) && !empty($off['effective_date'])) {
+                        $effDate = \Carbon\Carbon::parse($off['effective_date'])->toDateString();
+                        $pairKey = $off['weekly_off_day'] . '|' . $effDate;
+                        if (isset($seenOffs[$pairKey])) {
+                            continue;
+                        }
+                        $seenOffs[$pairKey] = true;
                         $employee->weeklyOffs()->create([
                             'weekly_off_day' => $off['weekly_off_day'],
-                            'effective_date' => $off['effective_date'],
+                            'effective_date' => $effDate,
                         ]);
                     }
                 }

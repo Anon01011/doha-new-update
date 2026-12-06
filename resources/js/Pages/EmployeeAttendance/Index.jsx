@@ -5,6 +5,7 @@ import Avatar from '@/Components/Avatar';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import { FiUploadCloud, FiChevronDown, FiChevronLeft, FiChevronRight, FiSearch, FiDownload } from 'react-icons/fi';
 import { formatDate, parseDate, toInputDate } from '@/helpers/dateHelpers';
+import { isEmployeeWeeklyOff } from '@/helpers/weeklyOff';
 
 // Helper to get week days from a start date
 function getWeekDays(startDate) {
@@ -19,30 +20,6 @@ function getWeekDays(startDate) {
         });
     }
     return days;
-}
-
-function isEmployeeWeeklyOff(emp, dateStr) {
-    if (!emp) return false;
-    const date = parseDate(dateStr) || new Date(dateStr);
-    const dayName = date.toLocaleDateString('en-US', { weekday: 'long' }); // e.g. "Monday"
-
-    // 1. Check staff-wise weekly off
-    const weeklyOffs = emp.weekly_offs || emp.weeklyOffs;
-    if (Array.isArray(weeklyOffs) && weeklyOffs.length > 0) {
-        const staffOff = [...weeklyOffs]
-            .filter(w => w.effective_date && w.effective_date.slice(0, 10) <= dateStr)
-            .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
-        if (staffOff) {
-            return staffOff.weekly_off_day === dayName;
-        }
-    }
-
-    // 2. Fallback to branch-level weekly off days
-    if (emp.company && Array.isArray(emp.company.weekly_off_days)) {
-        return emp.company.weekly_off_days.includes(dayName);
-    }
-
-    return false;
 }
 
 function parsePunches(punches = [], normalHours = 8) {

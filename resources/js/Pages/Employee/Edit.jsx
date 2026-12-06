@@ -188,6 +188,7 @@ export default function EditEmployee(props) {
             weekly_off_day: w.weekly_off_day,
             effective_date: formatDate(w.effective_date)
         })),
+        sync_weekly_offs: 1,
     });
 
     useEffect(() => {
@@ -391,11 +392,15 @@ export default function EditEmployee(props) {
 
     const addWeeklyOff = () => {
         if (!newWeeklyOff.weekly_off_day || !newWeeklyOff.effective_date) return;
+        const duplicate = data.weekly_offs.some(
+            off => off.weekly_off_day === newWeeklyOff.weekly_off_day &&
+                off.effective_date === newWeeklyOff.effective_date
+        );
+        if (duplicate) return;
         setData('weekly_offs', [
             ...data.weekly_offs,
             { ...newWeeklyOff }
         ]);
-        setNewWeeklyOff({ weekly_off_day: 'Friday', effective_date: new Date().toISOString().split('T')[0] });
     };
 
     const removeWeeklyOff = (index) => {
@@ -537,17 +542,6 @@ export default function EditEmployee(props) {
 
     const handleSubmit = (e) => {
         e.preventDefault();
-
-        // Auto-add pending weekly off
-        if (newWeeklyOff.weekly_off_day && newWeeklyOff.effective_date) {
-            const exists = data.weekly_offs.some(
-                off => off.weekly_off_day === newWeeklyOff.weekly_off_day &&
-                    off.effective_date === newWeeklyOff.effective_date
-            );
-            if (!exists) {
-                data.weekly_offs.push({ ...newWeeklyOff });
-            }
-        }
 
         post(route('employees.update', employeeRouteKey(employee)), {
             forceFormData: true,

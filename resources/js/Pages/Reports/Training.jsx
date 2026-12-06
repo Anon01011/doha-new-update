@@ -3,11 +3,26 @@ import { Head, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiBookOpen, FiClock, FiCheckCircle, FiUsers } from 'react-icons/fi';
 import { formatDate } from '@/helpers/dateHelpers';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 
-export default function Training({ trainings, summary, status, category }) {
+export default function Training({
+    trainings,
+    summary,
+    status,
+    category,
+    companyId,
+    departmentId,
+    employeeId,
+    companies = [],
+    departments = [],
+    employees = [],
+}) {
     const [filters, setFilters] = useState({
         status: status || '',
-        category: category || ''
+        category: category || '',
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
 
     const handleFilter = () => {
@@ -15,7 +30,7 @@ export default function Training({ trainings, summary, status, category }) {
     };
 
     const handleExport = (type) => {
-        const queryParams = new URLSearchParams(filters).toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.training.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -69,7 +84,7 @@ export default function Training({ trainings, summary, status, category }) {
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Status</label>
                             <select
@@ -97,6 +112,14 @@ export default function Training({ trainings, summary, status, category }) {
                                 <option value="Onboarding">Onboarding</option>
                             </select>
                         </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                            employeeLabel="Participant"
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

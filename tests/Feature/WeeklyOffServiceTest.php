@@ -5,6 +5,9 @@ namespace Tests\Feature;
 use App\Models\Company;
 use App\Models\Employee;
 use App\Models\EmployeeWeeklyOff;
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
 use App\Services\WeeklyOffService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -113,5 +116,233 @@ class WeeklyOffServiceTest extends TestCase
         $this->assertTrue($this->weeklyOffService->isWeeklyOff($employee, '2026-07-20'));
         // July 19, 2026 (Sunday) - falls in the second period: should NOT be weekly off anymore
         $this->assertFalse($this->weeklyOffService->isWeeklyOff($employee, '2026-07-19'));
+    }
+
+    public function test_bulk_weekly_off_assigns_upserts_replaces_and_enforces_branch_security(): void
+    {
+        $branchA = Company::create(['name' => 'Branch A', 'weekly_off_days' => ['Friday']]);
+        $branchB = Company::create(['name' => 'Branch B', 'weekly_off_days' => ['Friday']]);
+
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'is_active' => true]);
+        $hrRole = Role::firstOrCreate(['slug' => 'hr'], ['name' => 'HR', 'is_active' => true]);
+        $empRole = Role::firstOrCreate(['slug' => 'employee'], ['name' => 'Employee', 'is_active' => true]);
+        $editEmpPerm = Permission::firstOrCreate(['slug' => 'edit-employees'], ['name' => 'Edit Employees', 'module' => 'employee']);
+        $hrRole->permissions()->syncWithoutDetaching([$editEmpPerm->id]);
+
+        $admin = User::create([
+            'name' => 'Admin User',
+            'email' => 'admin.wo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'admin',
+        ]);
+        $admin->roles()->sync([$adminRole->id]);
+
+        $hrA = User::create([
+            'name' => 'HR Branch A',
+            'email' => 'hra.wo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'hr',
+            'company_id' => $branchA->id,
+        ]);
+        $hrA->roles()->sync([$hrRole->id]);
+
+        $empUser = User::create([
+            'name' => 'Plain Employee',
+            'email' => 'emp.wo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'employee',
+            'company_id' => $branchA->id,
+        ]);
+        $empUser->roles()->sync([$empRole->id]);
+
+        $empA1 = Employee::create(['name' => 'Emp A1', 'gender' => 'Male', 'company_id' => $branchA->id, 'employee_code' => 'WO-A1']);
+        $empA2 = Employee::create(['name' => 'Emp A2', 'gender' => 'Female', 'company_id' => $branchA->id, 'employee_code' => 'WO-A2']);
+        $empB1 = Employee::create(['name' => 'Emp B1', 'gender' => 'Male', 'company_id' => $branchB->id, 'employee_code' => 'WO-B1']);
+
+        // Plain employee is denied 403
+        $this->actingAs($empUser)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA1->id],
+                'weekly_off_day' => 'Sunday',
+                'effective_date' => '2026-08-01',
+            ])
+            ->assertStatus(403);
+
+        // Non-admin HR cannot set weekly off on Branch B employee
+        $this->actingAs($hrA)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA1->id, $empB1->id],
+                'weekly_off_day' => 'Sunday',
+                'effective_date' => '2026-08-01',
+            ])
+            ->assertStatus(403);
+
+        // Branch A HR can bulk assign for Branch A employees
+        $this->actingAs($hrA)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA1->id, $empA2->id],
+                'weekly_off_day' => 'Sunday',
+                'effective_date' => '2026-08-01',
+                'mode' => 'upsert_date',
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($empA1->fresh(), '2026-08-02')); // Sunday
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($empA2->fresh(), '2026-08-02')); // Sunday
+        $this->assertFalse($this->weeklyOffService->isWeeklyOff($empA1->fresh(), '2026-08-07')); // Friday overridden
+
+        // Upsert on same effective_date updates instead of creating duplicate row
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA1->id, $empA2->id],
+                'weekly_off_day' => 'Tuesday',
+                'effective_date' => '2026-08-01',
+                'mode' => 'upsert_date',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertEquals(1, EmployeeWeeklyOff::where('employee_id', $empA1->id)->count());
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($empA1->fresh(), '2026-08-04')); // Tuesday
+
+        // Replace-all removes prior records and inserts clean new effective rule
+        EmployeeWeeklyOff::create([
+            'employee_id' => $empA1->id,
+            'weekly_off_day' => 'Monday',
+            'effective_date' => '2026-07-01',
+        ]);
+        $this->assertEquals(2, EmployeeWeeklyOff::where('employee_id', $empA1->id)->count());
+
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA1->id],
+                'weekly_off_day' => 'Wednesday',
+                'effective_date' => '2026-08-10',
+                'mode' => 'replace_all',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertEquals(1, EmployeeWeeklyOff::where('employee_id', $empA1->id)->count());
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($empA1->fresh(), '2026-08-12')); // Wednesday
+
+        // Null-company employee cannot be edited by non-admin HR (SQL NULL NOT IN bypass guard)
+        $unassignedEmp = Employee::create([
+            'name' => 'No Branch Emp',
+            'gender' => 'Male',
+            'company_id' => null,
+            'employee_code' => 'WO-NONE',
+        ]);
+        $this->actingAs($hrA)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$unassignedEmp->id],
+                'weekly_off_days' => ['Friday', 'Saturday'],
+                'effective_date' => '2026-08-15',
+            ])
+            ->assertStatus(403);
+    }
+
+    public function test_multi_day_weekly_off_works_across_service_map_model_and_bulk_upsert(): void
+    {
+        $branch = Company::create(['name' => 'Multi WO Branch', 'weekly_off_days' => ['Sunday']]);
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'is_active' => true]);
+        $admin = User::create([
+            'name' => 'Multi WO Admin',
+            'email' => 'admin.multiwo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'admin',
+        ]);
+        $admin->roles()->sync([$adminRole->id]);
+
+        $emp1 = Employee::create(['name' => 'Multi Emp 1', 'gender' => 'Male', 'company_id' => $branch->id, 'employee_code' => 'MWO-1']);
+        $emp2 = Employee::create(['name' => 'Multi Emp 2', 'gender' => 'Female', 'company_id' => $branch->id, 'employee_code' => 'MWO-2']);
+
+        // 1. Bulk assign TWO weekly off days (Friday & Saturday) starting 2026-09-01
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$emp1->id, $emp2->id],
+                'weekly_off_days' => ['Friday', 'Saturday'],
+                'effective_date' => '2026-09-01',
+                'mode' => 'upsert_date',
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEquals(2, EmployeeWeeklyOff::where('employee_id', $emp1->id)->count());
+
+        // Verify direct service (both unloaded & eager-loaded) and Employee model methods
+        $freshEmp1 = Employee::with(['weeklyOffs', 'company'])->find($emp1->id);
+        // 2026-09-04 is Friday, 2026-09-05 is Saturday, 2026-09-06 is Sunday
+        $this->assertEqualsCanonicalizing(['Friday', 'Saturday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($freshEmp1, '2026-09-04'));
+        $this->assertEqualsCanonicalizing(['Friday', 'Saturday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp1->fresh(), '2026-09-04'));
+        $this->assertEqualsCanonicalizing(['Friday', 'Saturday'], $freshEmp1->getWeeklyOffForDate('2026-09-04'));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($freshEmp1, '2026-09-04')); // Friday
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($freshEmp1, '2026-09-05')); // Saturday
+        $this->assertFalse($this->weeklyOffService->isWeeklyOff($freshEmp1, '2026-09-06')); // Sunday overridden
+
+        // Verify map helper resolves ALL days sharing the latest effective_date
+        $map = $this->weeklyOffService->buildWeeklyOffMap(collect([$freshEmp1]));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($freshEmp1->id, '2026-09-04', $map));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($freshEmp1->id, '2026-09-05', $map));
+        $this->assertFalse($this->weeklyOffService->isWeeklyOffFromMap($freshEmp1->id, '2026-09-06', $map));
+
+        // Sep 1..Sep 14, 2026 has 2 Fridays (Sep 4, 11) and 2 Saturdays (Sep 5, 12) = 4 days
+        $this->assertEquals(4, $this->weeklyOffService->countWeeklyOffDaysInRange(
+            $emp1->fresh(),
+            Carbon::parse('2026-09-01'),
+            Carbon::parse('2026-09-14')
+        ));
+
+        // 2. Updating the same effective_date to ['Saturday', 'Sunday'] via upsert_date removes stale Friday cleanly
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$emp1->id],
+                'weekly_off_days' => ['Saturday', 'Sunday'],
+                'effective_date' => '2026-09-01',
+                'mode' => 'upsert_date',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $daysAfterUpdate = $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp1->fresh(), '2026-09-04');
+        $this->assertEqualsCanonicalizing(['Saturday', 'Sunday'], $daysAfterUpdate);
+        $this->assertFalse($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-04')); // Friday removed
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-05'));  // Saturday kept
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-06'));  // Sunday added
+
+        // 3. Later effective_date ('2026-09-15' => ['Monday']) overrides cleanly after 2026-09-15 only
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$emp1->id],
+                'weekly_off_days' => ['Monday'],
+                'effective_date' => '2026-09-15',
+                'mode' => 'upsert_date',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-13'));  // Sun still off before Sep 15
+        $this->assertFalse($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-19')); // Sat no longer off after Sep 15
+        $this->assertTrue($this->weeklyOffService->isWeeklyOff($emp1->fresh(), '2026-09-21'));  // Monday is off after Sep 15
+
+        // 4. Empty weekly_off_days array is rejected by validation
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$emp1->id],
+                'weekly_off_days' => [],
+                'effective_date' => '2026-09-20',
+            ])
+            ->assertSessionHasErrors('weekly_off_days');
+
+        // 5. Updating an employee via EmployeeController with sync_weekly_offs=1 and empty weekly_offs clears overrides
+        $this->actingAs($admin)
+            ->put(route('employees.update', $emp1->id), [
+                'name' => $emp1->name,
+                'gender' => 'Male',
+                'company_id' => $branch->id,
+                'sync_weekly_offs' => 1,
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertEquals(0, EmployeeWeeklyOff::where('employee_id', $emp1->id)->count());
+        // Falls back to branch Sunday
+        $this->assertEquals(['Sunday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp1->fresh(), '2026-09-20'));
     }
 }

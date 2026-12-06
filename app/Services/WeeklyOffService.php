@@ -20,27 +20,45 @@ class WeeklyOffService
         $date = Carbon::parse($date);
         $dateStr = $date->toDateString();
 
-        // 1. Check staff-wise weekly off — use loaded relation if available
+        // 1. Check staff-wise weekly offs — collect ALL rows sharing the latest effective_date <= $dateStr
         if ($employee->relationLoaded('weeklyOffs')) {
-            $staffOff = $employee->weeklyOffs
-                ->filter(fn($w) => $w->effective_date && $w->effective_date->toDateString() <= $dateStr)
-                ->sortByDesc(fn($w) => $w->effective_date->toDateString())
-                ->first();
-        } else {
-            $staffOff = EmployeeWeeklyOff::where('employee_id', $employee->id)
-                ->whereDate('effective_date', '<=', $dateStr)
-                ->orderBy('effective_date', 'desc')
-                ->first();
-        }
+            $eligibleOffs = $employee->weeklyOffs
+                ->filter(fn($w) => $w->effective_date && $w->effective_date->toDateString() <= $dateStr);
 
-        if ($staffOff) {
-            return [$staffOff->weekly_off_day];
+            if ($eligibleOffs->isNotEmpty()) {
+                $latestEffectiveDate = $eligibleOffs
+                    ->map(fn($w) => $w->effective_date->toDateString())
+                    ->max();
+
+                return $eligibleOffs
+                    ->filter(fn($w) => $w->effective_date->toDateString() === $latestEffectiveDate)
+                    ->pluck('weekly_off_day')
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
+        } else {
+            $latestEffectiveDate = EmployeeWeeklyOff::where('employee_id', $employee->id)
+                ->whereDate('effective_date', '<=', $dateStr)
+                ->max('effective_date');
+
+            if ($latestEffectiveDate) {
+                $latestDateStr = Carbon::parse($latestEffectiveDate)->toDateString();
+                return EmployeeWeeklyOff::where('employee_id', $employee->id)
+                    ->whereDate('effective_date', '=', $latestDateStr)
+                    ->pluck('weekly_off_day')
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
         }
 
         // 2. Fallback: branch-level weekly_off_days
         $company = $employee->relationLoaded('company') ? $employee->company : $employee->load('company')->company;
         if ($company && !empty($company->weekly_off_days) && is_array($company->weekly_off_days)) {
-            return $company->weekly_off_days;
+            return array_values(array_unique(array_filter($company->weekly_off_days)));
         }
 
         return [];
@@ -101,32 +119,45 @@ class WeeklyOffService
         $dateStr = Carbon::parse($date)->toDateString();
         $dayName = Carbon::parse($date)->format('l');
 
-        // 1. Find the active staff weekly off for this specific date
+        // 1. Find ALL active staff weekly offs sharing the latest effective_date <= $dateStr
         $staffOffs = $weeklyOffMap[$employeeId]['staff_offs'] ?? [];
-        $activeOff = null;
+        $latestEffectiveDate = null;
+        $activeDays = [];
+
         foreach ($staffOffs as $off) {
-            $effDate = is_string($off['effective_date']) ? substr($off['effective_date'], 0, 10) : $off['effective_date']->toDateString();
+            if (empty($off['effective_date'])) {
+                continue;
+            }
+            $effDate = is_string($off['effective_date'])
+                ? substr($off['effective_date'], 0, 10)
+                : $off['effective_date']->toDateString();
+
             if ($effDate <= $dateStr) {
-                $activeOff = $off;
-                break;
+                if ($latestEffectiveDate === null || $effDate > $latestEffectiveDate) {
+                    $latestEffectiveDate = $effDate;
+                    $activeDays = !empty($off['weekly_off_day']) ? [$off['weekly_off_day']] : [];
+                } elseif ($effDate === $latestEffectiveDate && !empty($off['weekly_off_day'])) {
+                    $activeDays[] = $off['weekly_off_day'];
+                }
             }
         }
 
-        if ($activeOff) {
-            return $activeOff['weekly_off_day'] === $dayName;
+        if ($latestEffectiveDate !== null) {
+            return in_array($dayName, $activeDays, true);
         }
 
         // 2. Fallback to branch-level weekly off days
-        return in_array($dayName, $weeklyOffMap[$employeeId]['branch_offs'] ?? []);
+        return in_array($dayName, $weeklyOffMap[$employeeId]['branch_offs'] ?? [], true);
     }
 
     /**
      * Count weekly off days within a date range for a specific employee.
      * Used in payroll to exclude off days from absent deduction.
-     * Caches resolved off-days for the month to avoid re-querying per day.
+     * Preloads weeklyOffs & company once to avoid N+1 DB queries across days.
      */
     public function countWeeklyOffDaysInRange(Employee $employee, Carbon $startDate, Carbon $endDate): int
     {
+        $employee->loadMissing(['weeklyOffs', 'company']);
         $count = 0;
         $current = $startDate->copy();
 

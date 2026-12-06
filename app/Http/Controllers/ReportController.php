@@ -19,6 +19,7 @@ use App\Models\OffboardingRequest;
 use App\Models\OffboardingTask;
 use App\Models\Company;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Carbon\Carbon;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -45,28 +46,7 @@ class ReportController extends Controller
         $attendances = $context['attendances'];
         $summary = $context['summary'];
         $companyIds = $context['companyIds'];
-
-        $companies = $user->isAdmin()
-            ? Company::orderBy('name')->get(['id', 'name'])
-            : ($context['accessibleCompanyIds']->isNotEmpty()
-                ? Company::withoutGlobalScope('company')->whereIn('id', $context['accessibleCompanyIds'])->orderBy('name')->get(['id', 'name'])
-                : collect());
-
-        $employees = $user->isAdmin()
-            ? Employee::withoutGlobalScope('company')->orderBy('name')->get(['id', 'name', 'company_id'])
-            : Employee::withoutGlobalScope('company')->where(function ($q) use ($user) {
-                $assigned = $user->getAssignedCompanyIds();
-                $subs = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-                if ($assigned->isNotEmpty()) {
-                    $q->whereIn('company_id', $assigned);
-                }
-                if ($subs->isNotEmpty()) {
-                    $q->orWhereIn('id', $subs);
-                }
-                if ($assigned->isEmpty() && $subs->isEmpty()) {
-                    $q->whereRaw('1 = 0');
-                }
-            })->orderBy('name')->get(['id', 'name', 'company_id']);
+        $orgData = $this->getReportOrgFilterData($user, true);
 
         return Inertia::render('Reports/Attendance', [
             'attendances' => $attendances,
@@ -74,9 +54,11 @@ class ReportController extends Controller
             'startDate' => $context['startDate'],
             'endDate' => $context['endDate'],
             'companyId' => $context['companyId'],
+            'departmentId' => $context['departmentId'],
             'employeeId' => $context['employeeId'],
-            'companies' => $companies,
-            'employees' => $employees,
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
             'settings' => [
                 'standard_working_hours' => Setting::get('standard_working_hours', 9, !empty($companyIds) ? reset($companyIds) : null)
             ],
@@ -85,37 +67,10 @@ class ReportController extends Controller
 
     public function leave(Request $request)
     {
-        $startDate = $request->query('start_date', now()->startOfYear()->toDateString());
-        $endDate = $request->query('end_date', now()->endOfYear()->toDateString());
-        $status = $request->query('status');
-        $leaveTypeId = $request->query('leave_type_id');
-
         $user = auth()->user();
-        $query = LeaveRequest::with(['employee', 'leaveType'])
-            ->whereBetween('start_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
-        if ($leaveTypeId) {
-            $query->where('leave_type_id', $leaveTypeId);
-        }
-
+        [$query, $meta] = $this->buildLeaveReportQuery($request, $user);
         $leaveRequests = $query->orderBy('start_date')->get();
+        $orgData = $this->getReportOrgFilterData($user, true);
 
         $summary = [
             'total_requests' => $leaveRequests->count(),
@@ -128,77 +83,26 @@ class ReportController extends Controller
         return Inertia::render('Reports/Leave', [
             'leaveRequests' => $leaveRequests,
             'summary' => $summary,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
-            'status' => $status,
-            'leaveTypeId' => $leaveTypeId,
+            'startDate' => $meta['startDate'],
+            'endDate' => $meta['endDate'],
+            'status' => $meta['status'],
+            'leaveTypeId' => $meta['leaveTypeId'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
             'leaveTypes' => \App\Models\LeaveType::orderBy('name')->get(['id', 'name']),
         ]);
     }
 
     public function salary(Request $request)
     {
-        $month = $request->query('month');
-        $year = $request->query('year', now()->year);
-        $companyId = $request->query('company_id');
-        $departmentId = $request->query('department_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = SalaryPosting::with(['employee.company', 'employee.department'])
-            ->where('year', $year);
-
-        $months = [];
-        if ($month) {
-            $months = is_array($month) ? $month : explode(',', $month);
-            $months = array_filter(array_map('intval', $months));
-        } else {
-            $months = [now()->month];
-        }
-
-        if (!empty($months)) {
-            $query->whereIn('month', $months);
-        }
-
-        $companyIds = [];
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($departmentId) {
-            $departmentIds = is_array($departmentId) ? $departmentId : explode(',', $departmentId);
-            $departmentIds = array_filter($departmentIds);
-            if (!empty($departmentIds)) {
-                $query->whereHas('employee', function ($q) use ($departmentIds) {
-                    $q->whereIn('department_id', $departmentIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
+        [$query, $meta] = $this->buildSalaryReportQuery($request, $user, true);
         $salaryPostings = $query->orderBy('employee_id')->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         $summary = [
             'total_employees' => $salaryPostings->count(),
@@ -212,79 +116,26 @@ class ReportController extends Controller
             'total_net_salary' => $salaryPostings->sum('net_salary'),
         ];
 
-        $departments = !empty($companyIds)
-            ? Department::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-            : ($user->isAdmin()
-                ? Department::orderBy('name')->get(['id', 'name', 'company_id'])
-                : collect()
-            );
-
         return Inertia::render('Reports/Salary', [
             'salaryPostings' => $salaryPostings,
             'summary' => $summary,
-            'month' => $months,
-            'year' => $year,
-            'companyId' => $companyId,
-            'departmentId' => $departmentId,
-            'employeeId' => $employeeId,
-            'companies' => $user->isAdmin() ? Company::orderBy('name')->get(['id', 'name']) : [],
-            'departments' => $departments,
-            'employees' => !empty($companyIds)
-                ? Employee::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-                : ($user->isAdmin()
-                    ? Employee::orderBy('name')->get(['id', 'name', 'company_id'])
-                    : collect()
-                ),
+            'month' => $meta['months'],
+            'year' => $meta['year'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function loan(Request $request)
     {
-        $status = $request->query('status');
-        $loanType = $request->query('loan_type');
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = Loan::with(['employee']);
-
-        $companyIds = [];
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
-        if ($loanType) {
-            $query->where('loan_type', $loanType);
-        }
-
+        [$query, $meta] = $this->buildLoanReportQuery($request, $user);
         $loans = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         $summary = [
             'total_loans' => $loans->count(),
@@ -299,46 +150,23 @@ class ReportController extends Controller
         return Inertia::render('Reports/Loan', [
             'loans' => $loans,
             'summary' => $summary,
-            'status' => $status,
-            'loanType' => $loanType,
-            'companyId' => $companyId,
-            'employeeId' => $employeeId,
-            'companies' => $user->isAdmin() ? Company::orderBy('name')->get(['id', 'name']) : [],
-            'employees' => !empty($companyIds)
-                ? Employee::whereIn('company_id', $companyIds)->orderBy('name')->get(['id', 'name', 'company_id'])
-                : ($user->isAdmin()
-                    ? Employee::orderBy('name')->get(['id', 'name', 'company_id'])
-                    : collect()
-                ),
+            'status' => $meta['status'],
+            'loanType' => $meta['loanType'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function training(Request $request)
     {
-        $status = $request->query('status');
-        $category = $request->query('category');
-
         $user = auth()->user();
-        $query = Training::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('company_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
-        if ($category) {
-            $query->where('category', $category);
-        }
-
+        [$query, $meta] = $this->buildTrainingReportQuery($request, $user);
         $trainings = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         $summary = [
             'total_trainings' => $trainings->count(),
@@ -353,37 +181,23 @@ class ReportController extends Controller
         return Inertia::render('Reports/Training', [
             'trainings' => $trainings,
             'summary' => $summary,
-            'status' => $status,
-            'category' => $category,
+            'status' => $meta['status'],
+            'category' => $meta['category'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function task(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Task::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('branch_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query, $meta] = $this->buildTaskReportQuery($request, $user);
         $tasks = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         $summary = [
             'total_tasks' => $tasks->count(),
@@ -396,41 +210,23 @@ class ReportController extends Controller
         return Inertia::render('Reports/Task', [
             'tasks' => $tasks,
             'summary' => $summary,
-            'status' => $status,
-            'priority' => $priority,
+            'status' => $meta['status'],
+            'priority' => $meta['priority'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function grievance(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Grievance::with(['employee']);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query, $meta] = $this->buildGrievanceReportQuery($request, $user);
         $grievances = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, true);
 
         $summary = [
             'total_grievances' => $grievances->count(),
@@ -443,41 +239,23 @@ class ReportController extends Controller
         return Inertia::render('Reports/Grievance', [
             'grievances' => $grievances,
             'summary' => $summary,
-            'status' => $status,
-            'priority' => $priority,
+            'status' => $meta['status'],
+            'priority' => $meta['priority'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
-
-
     public function advance(Request $request)
     {
-        $startDate = $request->query('start_date', now()->startOfMonth()->toDateString());
-        $endDate = $request->query('end_date', now()->endOfMonth()->toDateString());
-        $status = $request->query('status');
-
         $user = auth()->user();
-        $query = Advance::with(['employee'])
-            ->whereBetween('request_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
+        [$query, $meta] = $this->buildAdvanceReportQuery($request, $user);
         $advances = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, true);
 
         $summary = [
             'total_count' => $advances->count(),
@@ -490,10 +268,618 @@ class ReportController extends Controller
         return Inertia::render('Reports/Advance', [
             'advances' => $advances,
             'summary' => $summary,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
-            'status' => $status,
+            'startDate' => $meta['startDate'],
+            'endDate' => $meta['endDate'],
+            'status' => $meta['status'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
+    }
+
+    /**
+     * Parse scalar, comma-separated, or array filter IDs into unique positive integers.
+     *
+     * @param  mixed  $raw
+     * @return int[]
+     */
+    private function parseReportIds($raw): array
+    {
+        if ($raw === null || $raw === '' || $raw === []) {
+            return [];
+        }
+
+        $items = is_array($raw) ? $raw : explode(',', (string) $raw);
+        $ids = [];
+        foreach ($items as $item) {
+            $val = trim((string) $item);
+            if ($val !== '' && ctype_digit($val) && (int) $val > 0) {
+                $ids[] = (int) $val;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Restrict an Employee query builder to employees matching any of the given companies
+     * via either primary `company_id` or multi-branch `employee_company` pivot.
+     */
+    private function scopeEmployeeByCompanies($query, array $companyIds): void
+    {
+        if (empty($companyIds)) {
+            return;
+        }
+
+        $query->where(function ($q) use ($companyIds) {
+            $q->whereIn('employees.company_id', $companyIds)
+                ->orWhereHas('companies', function ($cq) use ($companyIds) {
+                    $cq->withoutGlobalScope('company')->whereIn('companies.id', $companyIds);
+                });
+        });
+    }
+
+    /**
+     * Restrict an Employee query builder to employees matching any of the given departments
+     * via either primary `department_id` or multi-department `employee_department` pivot.
+     */
+    private function scopeEmployeeByDepartments($query, array $departmentIds): void
+    {
+        if (empty($departmentIds)) {
+            return;
+        }
+
+        $query->where(function ($q) use ($departmentIds) {
+            $q->whereIn('employees.department_id', $departmentIds)
+                ->orWhereHas('departments', function ($dq) use ($departmentIds) {
+                    $dq->withoutGlobalScope('company')->whereIn('departments.id', $departmentIds);
+                });
+        });
+    }
+
+    /**
+     * Build accessible Branches, Departments, and Employees (with primary + pivot IDs)
+     * for dynamic cascading multi-select filters across all Report views.
+     */
+    private function getReportOrgFilterData($user, bool $includeSubordinates = false): array
+    {
+        $assignedCompanyIds = $user->getAssignedCompanyIds();
+        $subordinateIds = $includeSubordinates
+            ? \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true)
+            : collect();
+
+        if ($user->isAdmin()) {
+            $accessibleCompanyIds = Company::withoutGlobalScope('company')->pluck('id');
+        } else {
+            $subCompanyIds = collect();
+            if ($subordinateIds->isNotEmpty()) {
+                $primarySubCompanyIds = Employee::withoutGlobalScope('company')
+                    ->whereIn('id', $subordinateIds)
+                    ->pluck('company_id')
+                    ->filter();
+                $pivotSubCompanyIds = DB::table('employee_company')
+                    ->whereIn('employee_id', $subordinateIds)
+                    ->pluck('company_id')
+                    ->filter();
+                $subCompanyIds = $primarySubCompanyIds->merge($pivotSubCompanyIds);
+            }
+            $accessibleCompanyIds = $assignedCompanyIds->merge($subCompanyIds)
+                ->map(fn ($id) => (int) $id)
+                ->filter()
+                ->unique()
+                ->values();
+        }
+
+        $companies = $accessibleCompanyIds->isNotEmpty()
+            ? Company::withoutGlobalScope('company')
+                ->whereIn('id', $accessibleCompanyIds)
+                ->orderBy('name')
+                ->get(['id', 'name'])
+            : collect();
+
+        $departments = $accessibleCompanyIds->isNotEmpty()
+            ? Department::withoutGlobalScope('company')
+                ->with(['company' => fn ($q) => $q->withoutGlobalScope('company')->select('id', 'name')])
+                ->whereIn('company_id', $accessibleCompanyIds)
+                ->orderBy('name')
+                ->get(['id', 'name', 'company_id'])
+            : collect();
+
+        $empQuery = Employee::withoutGlobalScope('company')
+            ->with([
+                'companies' => fn ($q) => $q->withoutGlobalScope('company')->select('companies.id'),
+                'departments' => fn ($q) => $q->withoutGlobalScope('company')->select('departments.id'),
+            ]);
+
+        if (!$user->isAdmin()) {
+            $empQuery->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
+                $hasCondition = false;
+                if ($assignedCompanyIds->isNotEmpty()) {
+                    $this->scopeEmployeeByCompanies($q, $assignedCompanyIds->all());
+                    $hasCondition = true;
+                }
+                if ($subordinateIds->isNotEmpty()) {
+                    $hasCondition
+                        ? $q->orWhereIn('employees.id', $subordinateIds)
+                        : $q->whereIn('employees.id', $subordinateIds);
+                    $hasCondition = true;
+                }
+                if (!$hasCondition) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+        }
+
+        $employees = $empQuery->orderBy('name')
+            ->get(['id', 'name', 'employee_code', 'company_id', 'department_id'])
+            ->map(function ($emp) {
+                $companyIds = collect([$emp->company_id])
+                    ->merge($emp->companies->pluck('id'))
+                    ->filter()
+                    ->map(fn ($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+                $departmentIds = collect([$emp->department_id])
+                    ->merge($emp->departments->pluck('id'))
+                    ->filter()
+                    ->map(fn ($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                return [
+                    'id' => $emp->id,
+                    'name' => $emp->name,
+                    'employee_code' => $emp->employee_code,
+                    'company_id' => $emp->company_id ? (int) $emp->company_id : null,
+                    'department_id' => $emp->department_id ? (int) $emp->department_id : null,
+                    'company_ids' => $companyIds,
+                    'department_ids' => $departmentIds,
+                ];
+            })
+            ->values();
+
+        return [
+            'companies' => $companies,
+            'departments' => $departments,
+            'employees' => $employees,
+            'accessibleCompanyIds' => $accessibleCompanyIds,
+        ];
+    }
+
+    /**
+     * Apply tenant isolation + multi-select Branch, Department, and Employee filters uniformly.
+     */
+    private function applyRecordOrgFilters($query, $user, Request $request, array $config = []): array
+    {
+        $directCompanyCol = $config['direct_company_col'] ?? null;
+        $directDepartmentCol = $config['direct_department_col'] ?? null;
+        $employeeCol = $config['employee_col'] ?? 'employee_id';
+        $allowSubordinates = (bool) ($config['allow_subordinates'] ?? false);
+        $assignmentsRelation = $config['assignments_relation'] ?? null;
+
+        $rawCompanyId = $request->query('company_id');
+        $rawDepartmentId = $request->query('department_id');
+        $rawEmployeeId = $request->query('employee_id');
+
+        $requestedCompanyIds = $this->parseReportIds($rawCompanyId);
+        $requestedDepartmentIds = $this->parseReportIds($rawDepartmentId);
+        $requestedEmployeeIds = $this->parseReportIds($rawEmployeeId);
+
+        if ($assignmentsRelation) {
+            if (!$user->isAdmin()) {
+                $assignedIds = $user->getAssignedCompanyIds();
+                if ($assignedIds->isNotEmpty()) {
+                    $query->whereIn($directCompanyCol, $assignedIds);
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
+            }
+            if (!empty($requestedCompanyIds)) {
+                $query->where(function ($q) use ($directCompanyCol, $assignmentsRelation, $requestedCompanyIds) {
+                    $q->whereIn($directCompanyCol, $requestedCompanyIds)
+                        ->orWhereHas($assignmentsRelation . '.employee', function ($eq) use ($requestedCompanyIds) {
+                            $eq->withoutGlobalScope('company');
+                            $this->scopeEmployeeByCompanies($eq, $requestedCompanyIds);
+                        });
+                });
+            }
+            if (!empty($requestedDepartmentIds)) {
+                $query->whereHas($assignmentsRelation . '.employee', function ($eq) use ($requestedDepartmentIds) {
+                    $eq->withoutGlobalScope('company');
+                    $this->scopeEmployeeByDepartments($eq, $requestedDepartmentIds);
+                });
+            }
+            if (!empty($requestedEmployeeIds)) {
+                $query->whereHas($assignmentsRelation, function ($aq) use ($requestedEmployeeIds) {
+                    $aq->withoutGlobalScope('company')->whereIn('employee_id', $requestedEmployeeIds);
+                });
+            }
+
+            return [
+                'companyId' => $rawCompanyId,
+                'departmentId' => $rawDepartmentId,
+                'employeeId' => $rawEmployeeId,
+                'companyIds' => $requestedCompanyIds,
+                'departmentIds' => $requestedDepartmentIds,
+                'employeeIds' => $requestedEmployeeIds,
+            ];
+        }
+
+        // Standard employee-owned report records
+        if (!$user->isAdmin()) {
+            $assignedCompanyIds = $user->getAssignedCompanyIds();
+            $subordinateIds = $allowSubordinates
+                ? \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true)
+                : collect();
+
+            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds, $directCompanyCol, $employeeCol) {
+                $hasClause = false;
+                if ($assignedCompanyIds->isNotEmpty()) {
+                    $ids = $assignedCompanyIds->all();
+                    if ($directCompanyCol) {
+                        $q->whereIn($directCompanyCol, $ids)
+                            ->orWhereHas('employee', function ($eq) use ($ids) {
+                                $eq->withoutGlobalScope('company');
+                                $this->scopeEmployeeByCompanies($eq, $ids);
+                            });
+                    } else {
+                        $q->whereHas('employee', function ($eq) use ($ids) {
+                            $eq->withoutGlobalScope('company');
+                            $this->scopeEmployeeByCompanies($eq, $ids);
+                        });
+                    }
+                    $hasClause = true;
+                }
+                if ($subordinateIds->isNotEmpty()) {
+                    $hasClause
+                        ? $q->orWhereIn($employeeCol, $subordinateIds)
+                        : $q->whereIn($employeeCol, $subordinateIds);
+                    $hasClause = true;
+                }
+                if (!$hasClause) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+        }
+
+        if (!empty($requestedCompanyIds)) {
+            $query->where(function ($q) use ($directCompanyCol, $requestedCompanyIds) {
+                if ($directCompanyCol) {
+                    $q->whereIn($directCompanyCol, $requestedCompanyIds)
+                        ->orWhereHas('employee', function ($eq) use ($requestedCompanyIds) {
+                            $eq->withoutGlobalScope('company');
+                            $this->scopeEmployeeByCompanies($eq, $requestedCompanyIds);
+                        });
+                } else {
+                    $q->whereHas('employee', function ($eq) use ($requestedCompanyIds) {
+                        $eq->withoutGlobalScope('company');
+                        $this->scopeEmployeeByCompanies($eq, $requestedCompanyIds);
+                    });
+                }
+            });
+        }
+
+        if (!empty($requestedDepartmentIds)) {
+            $query->where(function ($q) use ($directDepartmentCol, $requestedDepartmentIds) {
+                if ($directDepartmentCol) {
+                    $q->whereIn($directDepartmentCol, $requestedDepartmentIds)
+                        ->orWhereHas('employee', function ($eq) use ($requestedDepartmentIds) {
+                            $eq->withoutGlobalScope('company');
+                            $this->scopeEmployeeByDepartments($eq, $requestedDepartmentIds);
+                        });
+                } else {
+                    $q->whereHas('employee', function ($eq) use ($requestedDepartmentIds) {
+                        $eq->withoutGlobalScope('company');
+                        $this->scopeEmployeeByDepartments($eq, $requestedDepartmentIds);
+                    });
+                }
+            });
+        }
+
+        if (!empty($requestedEmployeeIds)) {
+            $query->whereIn($employeeCol, $requestedEmployeeIds);
+        }
+
+        return [
+            'companyId' => $rawCompanyId,
+            'departmentId' => $rawDepartmentId,
+            'employeeId' => $rawEmployeeId,
+            'companyIds' => $requestedCompanyIds,
+            'departmentIds' => $requestedDepartmentIds,
+            'employeeIds' => $requestedEmployeeIds,
+        ];
+    }
+
+    private function buildLeaveReportQuery(Request $request, $user): array
+    {
+        $startDate = $request->query('start_date', now()->startOfYear()->toDateString());
+        $endDate = $request->query('end_date', now()->endOfYear()->toDateString());
+        $status = $request->query('status');
+        $leaveTypeId = $request->query('leave_type_id');
+
+        $query = LeaveRequest::withoutGlobalScope('company')
+            ->with([
+                'employee' => fn ($q) => $q->withoutGlobalScope('company')->with(['company' => fn ($cq) => $cq->withoutGlobalScope('company'), 'department' => fn ($dq) => $dq->withoutGlobalScope('company')]),
+                'leaveType' => fn ($q) => $q->withoutGlobalScope('company'),
+            ])
+            ->whereBetween('start_date', [$startDate, $endDate]);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'allow_subordinates' => true,
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($leaveTypeId) {
+            $query->where('leave_type_id', $leaveTypeId);
+        }
+
+        return [$query, array_merge($org, compact('startDate', 'endDate', 'status', 'leaveTypeId'))];
+    }
+
+    private function buildSalaryReportQuery(Request $request, $user, bool $includePosterAndApprover = false): array
+    {
+        $month = $request->query('month');
+        $year = $request->query('year', now()->year);
+
+        $relations = [
+            'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+            ]),
+        ];
+        if ($includePosterAndApprover) {
+            $relations[] = 'poster';
+            $relations[] = 'approver';
+        }
+
+        $query = SalaryPosting::with($relations)->where('year', $year);
+
+        $months = $this->parseReportIds($month);
+        if (empty($months)) {
+            $months = [now()->month];
+        }
+        $query->whereIn('month', $months);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => null,
+            'allow_subordinates' => false,
+        ]);
+
+        return [$query, array_merge($org, compact('months', 'year'))];
+    }
+
+    private function buildLoanReportQuery(Request $request, $user): array
+    {
+        $status = $request->query('status');
+        $loanType = $request->query('loan_type');
+
+        $query = Loan::withoutGlobalScope('company')->with([
+            'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+            ]),
+        ]);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'allow_subordinates' => false,
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($loanType) {
+            $query->where('loan_type', $loanType);
+        }
+
+        return [$query, array_merge($org, compact('status', 'loanType'))];
+    }
+
+    private function buildTrainingReportQuery(Request $request, $user): array
+    {
+        $status = $request->query('status');
+        $category = $request->query('category');
+
+        $query = Training::withoutGlobalScope('company')->with(['creator', 'assignments']);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'assignments_relation' => 'assignments',
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($category) {
+            $query->where('category', $category);
+        }
+
+        return [$query, array_merge($org, compact('status', 'category'))];
+    }
+
+    private function buildTaskReportQuery(Request $request, $user): array
+    {
+        $status = $request->query('status');
+        $priority = $request->query('priority');
+
+        $query = Task::withoutGlobalScope('company')->with(['creator', 'assignments']);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'branch_id',
+            'assignments_relation' => 'assignments',
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($priority) {
+            $query->where('priority', $priority);
+        }
+
+        return [$query, array_merge($org, compact('status', 'priority'))];
+    }
+
+    private function buildGrievanceReportQuery(Request $request, $user): array
+    {
+        $status = $request->query('status');
+        $priority = $request->query('priority');
+
+        $query = Grievance::withoutGlobalScope('company')->with([
+            'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+            ]),
+        ]);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'allow_subordinates' => true,
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($priority) {
+            $query->where('priority', $priority);
+        }
+
+        return [$query, array_merge($org, compact('status', 'priority'))];
+    }
+
+    private function buildAdvanceReportQuery(Request $request, $user): array
+    {
+        $startDate = $request->query('start_date', now()->startOfMonth()->toDateString());
+        $endDate = $request->query('end_date', now()->endOfMonth()->toDateString());
+        $status = $request->query('status');
+
+        $query = Advance::withoutGlobalScope('company')
+            ->with([
+                'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                    'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                    'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+                ]),
+            ])
+            ->whereBetween('request_date', [$startDate, $endDate]);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'allow_subordinates' => true,
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+
+        return [$query, array_merge($org, compact('startDate', 'endDate', 'status'))];
+    }
+
+    private function buildEvaluationReportQuery(Request $request, $user): array
+    {
+        $month = $request->query('month') !== null && $request->query('month') !== ''
+            ? (int) $request->query('month')
+            : (int) now()->month;
+        $year = (int) $request->query('year', now()->year);
+
+        $query = EmployeeEvaluation::with([
+            'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+            ]),
+            'evaluator',
+            'approver',
+        ])->where('year', $year);
+
+        if ($month) {
+            $query->where('month', $month);
+        }
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => null,
+            'allow_subordinates' => false,
+        ]);
+
+        return [$query, array_merge($org, compact('month', 'year'))];
+    }
+
+    private function buildExpenseReportQuery(Request $request, $user): array
+    {
+        $year = (int) $request->query('year', now()->year);
+        $month = $request->query('month');
+        $categoryId = $request->query('category_id');
+        $status = $request->query('status');
+        $reportType = $request->query('report_type', 'all');
+
+        $query = ExpenseClaim::withoutGlobalScope('company')
+            ->with([
+                'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                    'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                    'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+                ]),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+                'category',
+                'manager',
+                'financeReviewer',
+                'payer',
+                'salaryPosting',
+            ])
+            ->whereYear('expense_date', $year);
+
+        if ($month) {
+            $query->whereMonth('expense_date', (int) $month);
+        }
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'direct_department_col' => 'department_id',
+            'allow_subordinates' => false,
+        ]);
+
+        if ($categoryId) {
+            $query->where('expense_category_id', $categoryId);
+        }
+        if ($status) {
+            $query->where('status', $status);
+        }
+
+        return [$query, array_merge($org, compact('year', 'month', 'categoryId', 'status', 'reportType'))];
+    }
+
+    private function buildOffboardingReportQuery(Request $request, $user): array
+    {
+        $year = (int) $request->query('year', now()->year);
+        $status = $request->query('status', '');
+        $reason = $request->query('reason', '');
+
+        $query = OffboardingRequest::with([
+            'employee' => fn ($q) => $q->withoutGlobalScope('company')->with([
+                'company' => fn ($cq) => $cq->withoutGlobalScope('company'),
+                'department' => fn ($dq) => $dq->withoutGlobalScope('company'),
+            ]),
+            'tasks',
+            'exitInterview',
+        ])->whereYear('proposed_last_working_day', $year);
+
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => null,
+            'allow_subordinates' => false,
+        ]);
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+        if ($reason) {
+            $query->where('separation_reason', $reason);
+        }
+
+        return [$query, array_merge($org, compact('year', 'status', 'reason'))];
     }
 
     // --- Export Methods ---
@@ -644,8 +1030,6 @@ class ReportController extends Controller
     {
         $startDate = $request->query('start_date') ?: now()->startOfMonth()->toDateString();
         $endDate = $request->query('end_date') ?: now()->endOfMonth()->toDateString();
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
 
         $user = auth()->user();
         $relations = [
@@ -662,52 +1046,29 @@ class ReportController extends Controller
             ->with($relations)
             ->whereBetween('date', [$startDate, $endDate]);
 
-        $requestedCompanyIds = [];
-        if (!empty($companyId)) {
-            $rawCompanyIds = is_array($companyId) ? $companyId : explode(',', (string) $companyId);
-            $requestedCompanyIds = array_values(array_filter($rawCompanyIds));
-        }
+        $org = $this->applyRecordOrgFilters($query, $user, $request, [
+            'direct_company_col' => 'company_id',
+            'allow_subordinates' => true,
+        ]);
 
-        $companyIds = [];
-        $accessibleCompanyIds = collect();
+        $requestedCompanyIds = $org['companyIds'];
+        $requestedDepartmentIds = $org['departmentIds'];
+        $requestedEmployeeIds = $org['employeeIds'];
 
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
+        $assignedCompanyIds = $user->getAssignedCompanyIds();
+        $subordinateIds = !$user->isAdmin()
+            ? \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true)
+            : collect();
+        $subordinateCompanyIds = (!$user->isAdmin() && $subordinateIds->isNotEmpty())
+            ? Employee::withoutGlobalScope('company')->whereIn('id', $subordinateIds)->pluck('company_id')->filter()
+            : collect();
+        $accessibleCompanyIds = $user->isAdmin()
+            ? collect()
+            : $assignedCompanyIds->merge($subordinateCompanyIds)->unique()->values();
 
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-                if ($assignedCompanyIds->isEmpty() && $subordinateIds->isEmpty()) {
-                    $q->whereRaw('1 = 0');
-                }
-            });
-
-            if (!empty($requestedCompanyIds)) {
-                $query->whereIn('company_id', $requestedCompanyIds);
-            }
-
-            $subordinateCompanyIds = $subordinateIds->isNotEmpty()
-                ? Employee::withoutGlobalScope('company')->whereIn('id', $subordinateIds)->pluck('company_id')->filter()
-                : collect();
-            $accessibleCompanyIds = $assignedCompanyIds->merge($subordinateCompanyIds)->unique()->values();
-            $companyIds = !empty($requestedCompanyIds) ? $requestedCompanyIds : $assignedCompanyIds->all();
-        } elseif (!empty($requestedCompanyIds)) {
-            $companyIds = $requestedCompanyIds;
-            $query->whereIn('company_id', $companyIds);
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', (string) $employeeId);
-            $employeeIds = array_values(array_filter($employeeIds));
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
+        $companyIds = !empty($requestedCompanyIds)
+            ? $requestedCompanyIds
+            : ($user->isAdmin() ? [] : $assignedCompanyIds->all());
 
         $attendances = $this->normalizeAttendanceCollection(
             $query->orderBy('date')->get(),
@@ -733,10 +1094,13 @@ class ReportController extends Controller
         return [
             'startDate' => $startDate,
             'endDate' => $endDate,
-            'companyId' => $companyId,
-            'employeeId' => $employeeId,
+            'companyId' => $org['companyId'],
+            'departmentId' => $org['departmentId'],
+            'employeeId' => $org['employeeId'],
             'companyIds' => $companyIds,
             'requestedCompanyIds' => $requestedCompanyIds,
+            'requestedDepartmentIds' => $requestedDepartmentIds,
+            'requestedEmployeeIds' => $requestedEmployeeIds,
             'accessibleCompanyIds' => $accessibleCompanyIds,
             'attendances' => $attendances,
             'summary' => $summary,
@@ -889,28 +1253,28 @@ class ReportController extends Controller
                 $assigned = $user->getAssignedCompanyIds();
                 $subs = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
                 $employeeQuery->where(function ($q) use ($assigned, $subs) {
+                    $hasClause = false;
                     if ($assigned->isNotEmpty()) {
-                        $q->whereIn('company_id', $assigned);
+                        $this->scopeEmployeeByCompanies($q, $assigned->all());
+                        $hasClause = true;
                     }
                     if ($subs->isNotEmpty()) {
-                        $q->orWhereIn('id', $subs);
+                        $hasClause ? $q->orWhereIn('employees.id', $subs) : $q->whereIn('employees.id', $subs);
+                        $hasClause = true;
                     }
-                    if ($assigned->isEmpty() && $subs->isEmpty()) {
+                    if (!$hasClause) {
                         $q->whereRaw('1 = 0');
                     }
                 });
-                if (!empty($requestedCompanyIds)) {
-                    $employeeQuery->whereIn('company_id', $requestedCompanyIds);
-                }
-            } elseif (!empty($requestedCompanyIds)) {
-                $employeeQuery->whereIn('company_id', $requestedCompanyIds);
             }
-            if ($employeeId) {
-                $employeeIds = is_array($employeeId) ? $employeeId : explode(',', (string) $employeeId);
-                $employeeIds = array_values(array_filter($employeeIds));
-                if (!empty($employeeIds)) {
-                    $employeeQuery->whereIn('id', $employeeIds);
-                }
+            if (!empty($requestedCompanyIds)) {
+                $this->scopeEmployeeByCompanies($employeeQuery, $requestedCompanyIds);
+            }
+            if (!empty($context['requestedDepartmentIds'])) {
+                $this->scopeEmployeeByDepartments($employeeQuery, $context['requestedDepartmentIds']);
+            }
+            if (!empty($context['requestedEmployeeIds'])) {
+                $employeeQuery->whereIn('employees.id', $context['requestedEmployeeIds']);
             }
             $employeesList = $employeeQuery->orderBy('name')->get();
 
@@ -1456,35 +1820,8 @@ class ReportController extends Controller
 
     public function leaveExportPdf(Request $request)
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $status = $request->query('status');
-        $leaveTypeId = $request->query('leave_type_id');
-
         $user = auth()->user();
-        $query = LeaveRequest::with(['employee', 'leaveType'])
-            ->whereBetween('start_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($leaveTypeId) {
-            $query->where('leave_type_id', $leaveTypeId);
-        }
-
+        [$query, $meta] = $this->buildLeaveReportQuery($request, $user);
         $leaveRequests = $query->orderBy('start_date')->get();
 
         $summary = [
@@ -1498,8 +1835,8 @@ class ReportController extends Controller
         $pdf = Pdf::loadView('reports.leave', [
             'leaveRequests' => $leaveRequests,
             'summary' => $summary,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
+            'startDate' => $meta['startDate'],
+            'endDate' => $meta['endDate'],
             'settings' => $this->getReportSettings()
         ]);
 
@@ -1508,35 +1845,8 @@ class ReportController extends Controller
 
     public function leaveExportExcel(Request $request)
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $status = $request->query('status');
-        $leaveTypeId = $request->query('leave_type_id');
-
         $user = auth()->user();
-        $query = LeaveRequest::with(['employee', 'leaveType'])
-            ->whereBetween('start_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($leaveTypeId) {
-            $query->where('leave_type_id', $leaveTypeId);
-        }
-
+        [$query] = $this->buildLeaveReportQuery($request, $user);
         $leaveRequests = $query->orderBy('start_date')->get();
 
         $spreadsheet = new Spreadsheet();
@@ -1567,62 +1877,11 @@ class ReportController extends Controller
     }
     public function salaryExportPdf(Request $request)
     {
-        $month = $request->query('month');
-        $year = $request->query('year');
-        $companyId = $request->query('company_id');
-        $departmentId = $request->query('department_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = SalaryPosting::with(['employee'])
-            ->where('year', $year);
-
-        $months = [];
-        if ($month) {
-            $months = is_array($month) ? $month : explode(',', $month);
-            $months = array_filter(array_map('intval', $months));
-        }
-        if (!empty($months)) {
-            $query->whereIn('month', $months);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId) && $user->isAdmin()) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($departmentId) {
-            $departmentIds = is_array($departmentId) ? $departmentId : explode(',', $departmentId);
-            $departmentIds = array_filter($departmentIds);
-            if (!empty($departmentIds)) {
-                $query->whereHas('employee', function ($q) use ($departmentIds) {
-                    $q->whereIn('department_id', $departmentIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
+        [$query, $meta] = $this->buildSalaryReportQuery($request, $user, false);
+        $months = $meta['months'];
+        $year = $meta['year'];
+        $companyId = $meta['companyId'];
         $salaryPostings = $query->orderBy('employee_id')->get();
 
         $summary = [
@@ -1677,92 +1936,38 @@ class ReportController extends Controller
 
     public function salaryExportExcel(Request $request)
     {
-        $month = $request->query('month');
-        $year = $request->query('year');
-        $companyId = $request->query('company_id');
-        $departmentId = $request->query('department_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = SalaryPosting::with(['employee.company', 'employee.department', 'poster', 'approver'])
-            ->where('year', $year);
-
-        $months = [];
-        if ($month) {
-            $months = is_array($month) ? $month : explode(',', $month);
-            $months = array_filter(array_map('intval', $months));
-        }
-        if (!empty($months)) {
-            $query->whereIn('month', $months);
-        }
-
-        $companyIds = [];
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($departmentId) {
-            $departmentIds = is_array($departmentId) ? $departmentId : explode(',', $departmentId);
-            $departmentIds = array_filter($departmentIds);
-            if (!empty($departmentIds)) {
-                $query->whereHas('employee', function ($q) use ($departmentIds) {
-                    $q->whereIn('department_id', $departmentIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
+        [$query, $meta] = $this->buildSalaryReportQuery($request, $user, true);
+        $months = $meta['months'];
+        $year = $meta['year'];
+        $companyId = $meta['companyId'];
+        $companyIds = $meta['companyIds'];
+        $departmentIds = $meta['departmentIds'];
+        $employeeIds = $meta['employeeIds'];
 
         $salaryPostings = $query->orderBy('employee_id')->get();
 
         // Fetch active employees for status sheet matching filters
-        $employeeQuery = Employee::with(['company', 'department'])->active();
+        $employeeQuery = Employee::withoutGlobalScope('company')->with([
+            'company' => fn ($q) => $q->withoutGlobalScope('company'),
+            'department' => fn ($q) => $q->withoutGlobalScope('company'),
+        ])->active();
         if (!$user->isAdmin()) {
             $assignedIds = $user->getAssignedCompanyIds();
             if ($assignedIds->isNotEmpty()) {
-                $employeeQuery->whereIn('company_id', $assignedIds);
+                $this->scopeEmployeeByCompanies($employeeQuery, $assignedIds->all());
             } else {
                 $employeeQuery->whereRaw('1 = 0');
             }
-        } elseif (!empty($companyId) && $user->isAdmin()) {
-            if (!empty($companyIds)) {
-                $employeeQuery->whereIn('company_id', $companyIds);
-            }
         }
-        if ($departmentId) {
-            $departmentIds = is_array($departmentId) ? $departmentId : explode(',', $departmentId);
-            $departmentIds = array_filter($departmentIds);
-            if (!empty($departmentIds)) {
-                $employeeQuery->whereIn('department_id', $departmentIds);
-            }
+        if (!empty($companyIds)) {
+            $this->scopeEmployeeByCompanies($employeeQuery, $companyIds);
         }
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $employeeQuery->whereIn('id', $employeeIds);
-            }
+        if (!empty($departmentIds)) {
+            $this->scopeEmployeeByDepartments($employeeQuery, $departmentIds);
+        }
+        if (!empty($employeeIds)) {
+            $employeeQuery->whereIn('employees.id', $employeeIds);
         }
         $employeesList = $employeeQuery->orderBy('name')->get();
 
@@ -1965,48 +2170,9 @@ class ReportController extends Controller
     }
     public function loanExportPdf(Request $request)
     {
-        $status = $request->query('status');
-        $loanType = $request->query('loan_type');
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = Loan::with(['employee']);
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId) && $user->isAdmin()) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($loanType) {
-            $query->where('loan_type', $loanType);
-        }
-
+        [$query, $meta] = $this->buildLoanReportQuery($request, $user);
+        $companyId = $meta['companyId'];
         $loans = $query->latest()->get();
 
         $summary = [
@@ -2035,48 +2201,8 @@ class ReportController extends Controller
 
     public function loanExportExcel(Request $request)
     {
-        $status = $request->query('status');
-        $loanType = $request->query('loan_type');
-        $companyId = $request->query('company_id');
-        $employeeId = $request->query('employee_id');
-
         $user = auth()->user();
-        $query = Loan::with(['employee']);
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId) && $user->isAdmin()) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($employeeId) {
-            $employeeIds = is_array($employeeId) ? $employeeId : explode(',', $employeeId);
-            $employeeIds = array_filter($employeeIds);
-            if (!empty($employeeIds)) {
-                $query->whereIn('employee_id', $employeeIds);
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($loanType) {
-            $query->where('loan_type', $loanType);
-        }
-
+        [$query] = $this->buildLoanReportQuery($request, $user);
         $loans = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2108,28 +2234,8 @@ class ReportController extends Controller
     }
     public function trainingExportPdf(Request $request)
     {
-        $status = $request->query('status');
-        $category = $request->query('category');
-
         $user = auth()->user();
-        $query = Training::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('company_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($category) {
-            $query->where('category', $category);
-        }
-
+        [$query] = $this->buildTrainingReportQuery($request, $user);
         $trainings = $query->latest()->get();
 
         $summary = [
@@ -2153,28 +2259,8 @@ class ReportController extends Controller
 
     public function trainingExportExcel(Request $request)
     {
-        $status = $request->query('status');
-        $category = $request->query('category');
-
         $user = auth()->user();
-        $query = Training::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('company_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($category) {
-            $query->where('category', $category);
-        }
-
+        [$query] = $this->buildTrainingReportQuery($request, $user);
         $trainings = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2205,28 +2291,8 @@ class ReportController extends Controller
     }
     public function taskExportPdf(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Task::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('branch_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query] = $this->buildTaskReportQuery($request, $user);
         $tasks = $query->latest()->get();
 
         $summary = [
@@ -2248,28 +2314,8 @@ class ReportController extends Controller
 
     public function taskExportExcel(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Task::with(['creator', 'assignments']);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereIn('branch_id', $assignedIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query] = $this->buildTaskReportQuery($request, $user);
         $tasks = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2299,32 +2345,8 @@ class ReportController extends Controller
     }
     public function grievanceExportPdf(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Grievance::with(['employee']);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query] = $this->buildGrievanceReportQuery($request, $user);
         $grievances = $query->latest()->get();
 
         $summary = [
@@ -2346,32 +2368,8 @@ class ReportController extends Controller
 
     public function grievanceExportExcel(Request $request)
     {
-        $status = $request->query('status');
-        $priority = $request->query('priority');
-
         $user = auth()->user();
-        $query = Grievance::with(['employee']);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-        if ($priority) {
-            $query->where('priority', $priority);
-        }
-
+        [$query] = $this->buildGrievanceReportQuery($request, $user);
         $grievances = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2403,32 +2401,11 @@ class ReportController extends Controller
 
     public function advanceExportPdf(Request $request)
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $status = $request->query('status');
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = Advance::with(['employee'])
-            ->whereBetween('request_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
+        [$query, $meta] = $this->buildAdvanceReportQuery($request, $user);
+        $startDate = $meta['startDate'];
+        $endDate = $meta['endDate'];
+        $companyId = $meta['companyId'];
         $advances = $query->latest()->get();
 
         $summary = [
@@ -2454,31 +2431,8 @@ class ReportController extends Controller
 
     public function advanceExportExcel(Request $request)
     {
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $status = $request->query('status');
-
         $user = auth()->user();
-        $query = Advance::with(['employee'])
-            ->whereBetween('request_date', [$startDate, $endDate]);
-
-        if (!$user->isAdmin()) {
-            $assignedCompanyIds = $user->getAssignedCompanyIds();
-            $subordinateIds = \App\Services\EmployeeAuthorizationService::getSubordinateEmployeeIds($user, true);
-            $query->where(function ($q) use ($assignedCompanyIds, $subordinateIds) {
-                if ($assignedCompanyIds->isNotEmpty()) {
-                    $q->whereIn('company_id', $assignedCompanyIds);
-                }
-                if ($subordinateIds->isNotEmpty()) {
-                    $q->orWhereIn('employee_id', $subordinateIds);
-                }
-            });
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
+        [$query] = $this->buildAdvanceReportQuery($request, $user);
         $advances = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2509,38 +2463,12 @@ class ReportController extends Controller
 
     public function evaluation(Request $request)
     {
-        $month = (int) $request->query('month', now()->month);
-        $year = (int) $request->query('year', now()->year);
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = EmployeeEvaluation::with(['employee.company', 'employee.department', 'evaluator', 'approver'])
-            ->where('year', $year);
-
-        if ($month) {
-            $query->where('month', $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
+        [$query, $meta] = $this->buildEvaluationReportQuery($request, $user);
+        $month = $meta['month'];
+        $year = $meta['year'];
         $rawEvaluations = $query->latest()->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         $deptAverages = [];
         $deptGroups = $rawEvaluations->groupBy(function ($item) {
@@ -2594,60 +2522,26 @@ class ReportController extends Controller
             ];
         });
 
-        $compQuery = Company::orderBy('name');
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $compQuery->whereIn('id', $assignedIds);
-            } else {
-                $compQuery->whereRaw('1 = 0');
-            }
-        }
-        $companies = $compQuery->get(['id', 'name']);
-
         return Inertia::render('Reports/Evaluation', [
             'evaluations' => $evaluations,
             'summary' => $summary,
             'month' => $month,
             'year' => $year,
-            'companyId' => $companyId,
-            'companies' => $companies,
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function evaluationExportPdf(Request $request)
     {
-        $month = (int) $request->query('month', now()->month);
-        $year = (int) $request->query('year', now()->year);
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = EmployeeEvaluation::with(['employee.company', 'employee.department', 'evaluator'])
-            ->where('year', $year);
-
-        if ($month) {
-            $query->where('month', $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
+        [$query, $meta] = $this->buildEvaluationReportQuery($request, $user);
+        $month = $meta['month'];
+        $year = $meta['year'];
         $rawEvaluations = $query->latest()->get();
 
         $summary = [
@@ -2686,37 +2580,9 @@ class ReportController extends Controller
 
     public function evaluationExportExcel(Request $request)
     {
-        $month = (int) $request->query('month', now()->month);
-        $year = (int) $request->query('year', now()->year);
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = EmployeeEvaluation::with(['employee.company', 'employee.department', 'evaluator', 'approver'])
-            ->where('year', $year);
-
-        if ($month) {
-            $query->where('month', $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
+        [$query, $meta] = $this->buildEvaluationReportQuery($request, $user);
+        $companyId = $meta['companyId'];
         $evaluations = $query->latest()->get();
 
         $spreadsheet = new Spreadsheet();
@@ -2788,54 +2654,10 @@ class ReportController extends Controller
      */
     public function expense(Request $request)
     {
-        $year = (int) $request->query('year', now()->year);
-        $month = $request->query('month');
-        $companyId = $request->query('company_id');
-        $categoryId = $request->query('category_id');
-        $departmentId = $request->query('department_id');
-        $status = $request->query('status');
-        $reportType = $request->query('report_type', 'all'); // employee, department, category, pending, rejected, reimbursement, violations, trend, project
-
         $user = auth()->user();
-        $query = ExpenseClaim::with(['employee.company', 'employee.department', 'category', 'manager', 'financeReviewer', 'payer', 'salaryPosting'])
-            ->whereYear('expense_date', $year);
-
-        if ($month) {
-            $query->whereMonth('expense_date', (int) $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
-        if ($categoryId) {
-            $query->where('expense_category_id', $categoryId);
-        }
-
-        if ($departmentId) {
-            $query->where('department_id', $departmentId);
-        }
-
-        if ($status) {
-            $query->where('status', $status);
-        }
-
+        [$query, $meta] = $this->buildExpenseReportQuery($request, $user);
         $allClaims = $query->latest('expense_date')->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         // 1. Employee-wise aggregation
         $employeeWise = $allClaims->groupBy('employee_id')->map(function ($items) {
@@ -2914,16 +2736,6 @@ class ReportController extends Controller
             'policy_violations_count' => $allClaims->where('policy_violation_flag', true)->count(),
         ];
 
-        $compQuery = Company::orderBy('name');
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $compQuery->whereIn('id', $assignedIds);
-            } else {
-                $compQuery->whereRaw('1 = 0');
-            }
-        }
-
         return Inertia::render('Reports/Expense', [
             'claims' => $allClaims,
             'summary' => $summary,
@@ -2932,51 +2744,28 @@ class ReportController extends Controller
             'categoryWise' => $categoryWise,
             'monthlyTrend' => $monthlyTrend,
             'projectWise' => $projectWise,
-            'year' => $year,
-            'month' => $month ? (int) $month : null,
-            'companyId' => $companyId,
-            'categoryId' => $categoryId ? (int) $categoryId : null,
-            'status' => $status,
-            'reportType' => $reportType,
-            'companies' => $compQuery->get(['id', 'name']),
+            'year' => $meta['year'],
+            'month' => $meta['month'] ? (int) $meta['month'] : null,
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'categoryId' => $meta['categoryId'] ? (int) $meta['categoryId'] : null,
+            'status' => $meta['status'],
+            'reportType' => $meta['reportType'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
             'categories' => ExpenseCategory::active()->orderBy('name')->get(['id', 'name']),
-            'departments' => Department::orderBy('name')->get(['id', 'name']),
         ]);
     }
 
     public function expenseExportPdf(Request $request)
     {
-        $year = (int) $request->query('year', now()->year);
-        $month = $request->query('month');
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = ExpenseClaim::with(['employee.company', 'employee.department', 'category', 'manager', 'financeReviewer'])
-            ->whereYear('expense_date', $year);
-
-        if ($month) {
-            $query->whereMonth('expense_date', (int) $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
+        [$query, $meta] = $this->buildExpenseReportQuery($request, $user);
+        $year = $meta['year'];
+        $month = $meta['month'];
+        $companyId = $meta['companyId'];
         $claims = $query->latest('expense_date')->get();
 
         $summary = [
@@ -3005,37 +2794,9 @@ class ReportController extends Controller
 
     public function expenseExportExcel(Request $request)
     {
-        $year = (int) $request->query('year', now()->year);
-        $month = $request->query('month');
-        $companyId = $request->query('company_id');
-
         $user = auth()->user();
-        $query = ExpenseClaim::with(['employee.company', 'employee.department', 'category', 'manager', 'financeReviewer', 'payer'])
-            ->whereYear('expense_date', $year);
-
-        if ($month) {
-            $query->whereMonth('expense_date', (int) $month);
-        }
-
-        if (!$user->isAdmin()) {
-            $companyIds = $user->getAssignedCompanyIds()->all();
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif (!empty($companyId)) {
-            $companyIds = is_array($companyId) ? $companyId : explode(',', $companyId);
-            $companyIds = array_filter($companyIds);
-            if (!empty($companyIds)) {
-                $query->whereHas('employee', function ($q) use ($companyIds) {
-                    $q->whereIn('company_id', $companyIds);
-                });
-            }
-        }
-
+        [$query, $meta] = $this->buildExpenseReportQuery($request, $user);
+        $companyId = $meta['companyId'];
         $claims = $query->latest('expense_date')->get();
 
         $spreadsheet = new Spreadsheet();
@@ -3113,35 +2874,9 @@ class ReportController extends Controller
     public function offboarding(Request $request)
     {
         $user = auth()->user();
-        $year = (int) $request->query('year', now()->year);
-        $status = $request->query('status', '');
-        $reason = $request->query('reason', '');
-        $company = $request->query('company_id', '');
-
-        $query = OffboardingRequest::with([
-            'employee.company',
-            'employee.department',
-            'tasks',
-            'exitInterview',
-        ])->whereYear('proposed_last_working_day', $year);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereHas('employee', fn($q) => $q->whereIn('company_id', $assignedIds));
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif ($company) {
-            $query->byCompany($company);
-        }
-
-        if ($status)
-            $query->where('status', $status);
-        if ($reason)
-            $query->where('separation_reason', $reason);
-
+        [$query, $meta] = $this->buildOffboardingReportQuery($request, $user);
         $all = $query->latest('proposed_last_working_day')->get();
+        $orgData = $this->getReportOrgFilterData($user, false);
 
         // Upcoming separations (next 30 days)
         $upcoming = $all->filter(
@@ -3202,10 +2937,6 @@ class ReportController extends Controller
             'rehire_eligible' => $rehireEligibleCount,
         ];
 
-        $companies = $user->role === 'admin'
-            ? Company::orderBy('name')->get(['id', 'name'])
-            : collect();
-
         return Inertia::render('Reports/Offboarding', [
             'requests' => $all,
             'upcoming' => $upcoming,
@@ -3214,42 +2945,23 @@ class ReportController extends Controller
             'monthlyTrend' => $monthlyTrend,
             'pendingTasksByRole' => $pendingTasksByRole,
             'avgRatings' => $avgRatings,
-            'year' => $year,
-            'status' => $status,
-            'reason' => $reason,
-            'companies' => $companies,
+            'year' => $meta['year'],
+            'status' => $meta['status'],
+            'reason' => $meta['reason'],
+            'companyId' => $meta['companyId'],
+            'departmentId' => $meta['departmentId'],
+            'employeeId' => $meta['employeeId'],
+            'companies' => $orgData['companies'],
+            'departments' => $orgData['departments'],
+            'employees' => $orgData['employees'],
         ]);
     }
 
     public function offboardingExportExcel(Request $request)
     {
         $user = auth()->user();
-        $year = (int) $request->query('year', now()->year);
-        $status = $request->query('status', '');
-        $reason = $request->query('reason', '');
-        $company = $request->query('company_id', '');
-
-        $query = OffboardingRequest::with([
-            'employee.company',
-            'employee.department',
-            'tasks',
-            'exitInterview',
-        ])->whereYear('proposed_last_working_day', $year);
-
-        if (!$user->isAdmin()) {
-            $assignedIds = $user->getAssignedCompanyIds();
-            if ($assignedIds->isNotEmpty()) {
-                $query->whereHas('employee', fn($q) => $q->whereIn('company_id', $assignedIds));
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        } elseif ($company) {
-            $query->byCompany($company);
-        }
-
-        if ($status) $query->where('status', $status);
-        if ($reason) $query->where('separation_reason', $reason);
-
+        [$query, $meta] = $this->buildOffboardingReportQuery($request, $user);
+        $company = $meta['companyId'];
         $all = $query->latest('proposed_last_working_day')->get();
 
         $spreadsheet = new Spreadsheet();

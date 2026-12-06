@@ -3,11 +3,26 @@ import { Head, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiAlertCircle, FiClock, FiCheckCircle, FiShield } from 'react-icons/fi';
 import { formatDate } from '@/helpers/dateHelpers';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 
-export default function Grievance({ grievances, summary, status, priority }) {
+export default function Grievance({
+    grievances,
+    summary,
+    status,
+    priority,
+    companyId,
+    departmentId,
+    employeeId,
+    companies = [],
+    departments = [],
+    employees = [],
+}) {
     const [filters, setFilters] = useState({
         status: status || '',
-        priority: priority || ''
+        priority: priority || '',
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
 
     const handleFilter = () => {
@@ -15,7 +30,7 @@ export default function Grievance({ grievances, summary, status, priority }) {
     };
 
     const handleExport = (type) => {
-        const queryParams = new URLSearchParams(filters).toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.grievance.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -80,7 +95,7 @@ export default function Grievance({ grievances, summary, status, priority }) {
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Status</label>
                             <select
@@ -109,6 +124,13 @@ export default function Grievance({ grievances, summary, status, priority }) {
                                 <option value="urgent">Urgent</option>
                             </select>
                         </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

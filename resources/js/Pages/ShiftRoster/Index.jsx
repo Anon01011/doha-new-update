@@ -5,7 +5,9 @@ import Avatar from '@/Components/Avatar';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
 import ShiftTimeClockPickerModal from '@/Components/ShiftTimeClockPickerModal';
-import { FiCopy, FiCheck, FiInfo, FiClock } from 'react-icons/fi';
+import { isEmployeeWeeklyOff } from '@/helpers/weeklyOff';
+import { hasPermission } from '@/helpers/permissions';
+import { FiCopy, FiCheck, FiInfo, FiClock, FiCalendar } from 'react-icons/fi';
 import { FaExclamationTriangle } from 'react-icons/fa';
 
 const formatDate = (date) => {
@@ -58,27 +60,6 @@ function getDaysInRange(startDate, endDate) {
     }
     return days;
 }
-
-const isEmployeeWeeklyOff = (employee, dateStr) => {
-    if (!employee) return false;
-    const date = new Date(dateStr + 'T00:00:00');
-    const dayName = date.toLocaleDateString('en-US', { weekday: 'long' });
-
-    // 1. Check staff-wise weekly off
-    const staffOffs = employee.weekly_offs || employee.weeklyOffs || [];
-    if (staffOffs.length > 0) {
-        const validOffs = staffOffs
-            .filter(w => w.effective_date && w.effective_date.slice(0, 10) <= dateStr)
-            .sort((a, b) => b.effective_date.localeCompare(a.effective_date));
-        if (validOffs.length > 0) {
-            return validOffs[0].weekly_off_day === dayName;
-        }
-    }
-
-    // 2. Fallback: branch weekly off days
-    const branchOffs = employee.company?.weekly_off_days || [];
-    return branchOffs.includes(dayName);
-};
 
 export default function Index({
     companies = [],
@@ -755,6 +736,16 @@ export default function Index({
 
     const { auth } = usePage().props;
     const currentUser = auth?.user || {};
+    const canBulkWeeklyOff = !isEmployee && (
+        currentUser?.role === 'admin' ||
+        hasPermission(currentUser, 'edit-employees') ||
+        hasPermission(currentUser, 'create-employees')
+    );
+    const bulkWeeklyOffHref = route('employees.index', {
+        bulk_mode: 'weekly_off',
+        ...(selectedCompany ? { company_id: selectedCompany } : {}),
+        ...(selectedDepartment ? { department_id: selectedDepartment } : {}),
+    });
 
     const todayDate = formatDate(new Date());
     const myRosters = useMemo(() => {
@@ -1070,6 +1061,18 @@ export default function Index({
                                             </div>
                                             All Schedules & Approvals
                                         </Link>
+                                        {canBulkWeeklyOff && (
+                                            <Link
+                                                href={bulkWeeklyOffHref}
+                                                onClick={() => setShowAdvancedActions(false)}
+                                                className="w-full text-left px-3 py-2.5 text-[11px] font-normal text-indigo-700 hover:bg-indigo-600 hover:text-white rounded-lg flex items-center gap-3 transition-all group/item"
+                                            >
+                                                <div className="p-1.5 bg-indigo-50 group-hover/item:bg-white/20 rounded-md transition-colors">
+                                                    <FiCalendar className="w-4 h-4" />
+                                                </div>
+                                                Bulk Weekly Off
+                                            </Link>
+                                        )}
                                         <button
                                             onClick={() => {
                                                 setShowAdvancedActions(false);
@@ -1108,6 +1111,17 @@ export default function Index({
                                     </button>
                                 ))}
                             </div>
+
+                            {!isEmployee && canBulkWeeklyOff && (
+                                <Link
+                                    href={bulkWeeklyOffHref}
+                                    className="px-4 py-2.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white border border-indigo-200 rounded-lg font-normal text-[10px] uppercase tracking-normal transition-all shadow-sm flex items-center gap-1.5 active:scale-95"
+                                    title="Redirect to Employee Directory in Bulk Weekly Off selection mode"
+                                >
+                                    <FiCalendar className="w-3.5 h-3.5" />
+                                    Bulk Weekly Off
+                                </Link>
+                            )}
 
                             {!isEmployee && (
                                 <Link

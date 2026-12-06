@@ -725,24 +725,7 @@ class Employee extends Model
 
     public function getWeeklyOffForDate($date)
     {
-        $date = \Carbon\Carbon::parse($date);
-        
-        // 1. Check if employee has a staff-wise weekly off configured on or before this date
-        $staffOff = $this->weeklyOffs()
-            ->whereDate('effective_date', '<=', $date->toDateString())
-            ->orderBy('effective_date', 'desc')
-            ->first();
-            
-        if ($staffOff) {
-            return [$staffOff->weekly_off_day];
-        }
-        
-        // 2. Fallback to branch-wise weekly off days
-        if ($this->company && is_array($this->company->weekly_off_days)) {
-            return $this->company->weekly_off_days;
-        }
-        
-        return [];
+        return app(\App\Services\WeeklyOffService::class)->getWeeklyOffDaysForEmployee($this, $date);
     }
 
     public function isWeeklyOffDate($date)

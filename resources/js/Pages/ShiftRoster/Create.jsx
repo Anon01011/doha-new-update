@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
 import ShiftTimeClockPickerModal from '@/Components/ShiftTimeClockPickerModal';
+import { isEmployeeWeeklyOff } from '@/helpers/weeklyOff';
 import { FaExclamationTriangle } from 'react-icons/fa';
 import { FiClock } from 'react-icons/fi';
 
@@ -57,27 +58,6 @@ const getMonthDays = (year, month) => {
         });
     }
     return days;
-};
-
-const isEmployeeWeeklyOff = (employee, dateStr) => {
-    if (!employee) return false;
-    const date = new Date(dateStr + 'T00:00:00');
-    const dayName = date.toLocaleDateString('en-US', { weekday: 'long' });
-
-    // 1. Check staff-wise weekly off
-    const staffOffs = employee.weekly_offs || employee.weeklyOffs || [];
-    if (staffOffs.length > 0) {
-        const validOffs = staffOffs
-            .filter(w => w.effective_date && w.effective_date.slice(0, 10) <= dateStr)
-            .sort((a, b) => b.effective_date.localeCompare(a.effective_date));
-        if (validOffs.length > 0) {
-            return validOffs[0].weekly_off_day === dayName;
-        }
-    }
-
-    // 2. Fallback: branch weekly off days
-    const branchOffs = employee.company?.weekly_off_days || [];
-    return branchOffs.includes(dayName);
 };
 
 export default function Create({
@@ -195,29 +175,13 @@ export default function Create({
 
     const isAllSelected = filteredEmployees.length > 0 && filteredEmployees.every(emp => selectedEmployees.includes(emp.id));
 
-    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup)
+    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup, multi-day aware)
     const weeklyOffLookup = useMemo(() => {
         const lookup = {};
         employees.forEach(emp => {
             lookup[emp.id] = {};
-            const staffOffs = (emp.weekly_offs || emp.weeklyOffs || [])
-                .filter(w => w.effective_date)
-                .sort((a, b) => b.effective_date.localeCompare(a.effective_date));
-            const branchOffs = emp.company?.weekly_off_days || [];
-
             days.forEach(day => {
-                let isOff = false;
-                if (staffOffs.length > 0) {
-                    const match = staffOffs.find(w => w.effective_date.slice(0, 10) <= day.date);
-                    if (match) {
-                        isOff = match.weekly_off_day === day.day;
-                    } else {
-                        isOff = branchOffs.includes(day.day);
-                    }
-                } else {
-                    isOff = branchOffs.includes(day.day);
-                }
-                lookup[emp.id][day.date] = isOff;
+                lookup[emp.id][day.date] = isEmployeeWeeklyOff(emp, day.date, day.day);
             });
         });
         return lookup;

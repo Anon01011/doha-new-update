@@ -413,11 +413,15 @@ export default function CreateEmployee(props) {
 
     const addWeeklyOff = () => {
         if (!newWeeklyOff.weekly_off_day || !newWeeklyOff.effective_date) return;
+        const duplicate = data.weekly_offs.some(
+            off => off.weekly_off_day === newWeeklyOff.weekly_off_day &&
+                off.effective_date === newWeeklyOff.effective_date
+        );
+        if (duplicate) return;
         setData('weekly_offs', [
             ...data.weekly_offs,
             { ...newWeeklyOff }
         ]);
-        setNewWeeklyOff({ weekly_off_day: 'Friday', effective_date: new Date().toISOString().split('T')[0] });
     };
 
     const removeWeeklyOff = (index) => {
@@ -555,17 +559,6 @@ export default function CreateEmployee(props) {
 
     const handleSubmit = (e) => {
         e.preventDefault();
-
-        // Auto-add pending weekly off if present
-        if (newWeeklyOff.weekly_off_day && newWeeklyOff.effective_date) {
-            const exists = data.weekly_offs.some(
-                off => off.weekly_off_day === newWeeklyOff.weekly_off_day &&
-                    off.effective_date === newWeeklyOff.effective_date
-            );
-            if (!exists) {
-                data.weekly_offs.push({ ...newWeeklyOff });
-            }
-        }
 
         if (autoGenerate) {
             data.employee_code = '';

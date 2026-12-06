@@ -2,60 +2,26 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState, useEffect } from 'react';
 import { FiArrowLeft, FiFilter, FiDownload, FiFileText, FiTable, FiCreditCard, FiClock, FiCheckCircle, FiTrendingUp } from 'react-icons/fi';
-import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
+import ReportOrgFilters, { normalizeFilterArray, appendReportFilterParams } from '@/Components/ReportOrgFilters';
 import { resolveCurrency } from '@/helpers/currency';
 
-export default function Loan({ loans, summary, status, loanType, companyId, employeeId, companies, employees }) {
+export default function Loan({ loans, summary, status, loanType, companyId, departmentId, employeeId, companies, departments = [], employees }) {
     const { appSettings } = usePage().props;
     const { code: currency } = resolveCurrency({ appSettings });
     const [filters, setFilters] = useState({
         status: status || '',
         loan_type: loanType || '',
-        company_id: companyId 
-            ? (Array.isArray(companyId) ? companyId.map(String) : [String(companyId)])
-            : [],
-        employee_id: employeeId 
-            ? (Array.isArray(employeeId) ? employeeId.map(String) : [String(employeeId)])
-            : []
+        company_id: normalizeFilterArray(companyId),
+        department_id: normalizeFilterArray(departmentId),
+        employee_id: normalizeFilterArray(employeeId),
     });
-
-    // Filter employees based on selected company_id
-    const filteredEmployees = (() => {
-        if (!employees) return [];
-        if (!filters.company_id || filters.company_id.length === 0) {
-            return employees;
-        }
-        return employees.filter(emp => filters.company_id.includes(String(emp.company_id)));
-    })();
-
-    // Remove any selected employee IDs that do not belong to the selected branches
-    useEffect(() => {
-        if (filters.company_id && filters.company_id.length > 0) {
-            const allowedEmpIds = employees
-                .filter(emp => filters.company_id.includes(String(emp.company_id)))
-                .map(emp => String(emp.id));
-            
-            const newEmployeeIds = filters.employee_id.filter(id => allowedEmpIds.includes(id));
-            if (newEmployeeIds.length !== filters.employee_id.length) {
-                setFilters(prev => ({ ...prev, employee_id: newEmployeeIds }));
-            }
-        }
-    }, [filters.company_id, employees]);
 
     const handleFilter = () => {
         router.get(route('reports.loan'), filters, { preserveState: true });
     };
 
     const handleExport = (type) => {
-        const params = new URLSearchParams();
-        Object.entries(filters).forEach(([key, value]) => {
-            if (Array.isArray(value)) {
-                value.forEach(v => params.append(`${key}[]`, v));
-            } else {
-                params.append(key, value);
-            }
-        });
-        const queryParams = params.toString();
+        const queryParams = appendReportFilterParams(new URLSearchParams(), filters).toString();
         const baseUrl = route(`reports.loan.export.${type}`);
         window.open(`${baseUrl}?${queryParams}`, '_blank');
     };
@@ -115,7 +81,7 @@ export default function Loan({ loans, summary, status, loanType, companyId, empl
                         </div>
                         <h3 className="text-base font-normal text-slate-800">Parameters</h3>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-6 items-end">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
                         <div className="space-y-2">
                             <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Status</label>
                             <select
@@ -144,24 +110,13 @@ export default function Loan({ loans, summary, status, loanType, companyId, empl
                                 <option value="other">Other</option>
                             </select>
                         </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Branch</label>
-                            <MultiCheckboxSelect
-                                value={filters.company_id}
-                                options={companies?.map(c => ({ value: String(c.id), label: c.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, company_id: vals })}
-                                placeholder="Select Branches"
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <label className="block text-xs font-normal text-slate-500 uppercase tracking-normal ml-1">Employee</label>
-                            <MultiCheckboxSelect
-                                value={filters.employee_id}
-                                options={filteredEmployees?.map(emp => ({ value: String(emp.id), label: emp.name })) || []}
-                                onChange={(vals) => setFilters({ ...filters, employee_id: vals })}
-                                placeholder="Select Employees"
-                            />
-                        </div>
+                        <ReportOrgFilters
+                            filters={filters}
+                            setFilters={setFilters}
+                            companies={companies}
+                            departments={departments}
+                            employees={employees}
+                        />
                         <div>
                             <button
                                 onClick={handleFilter}

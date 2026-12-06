@@ -9,23 +9,39 @@ import axios from 'axios';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import SearchableSelect from '@/Components/SearchableSelect';
 import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
-import { FiSearch, FiUsers, FiCheckCircle, FiClock, FiGrid, FiUserPlus, FiSend, FiList, FiPlus, FiEye, FiEdit2, FiTrash2, FiAlertCircle, FiDownload, FiUpload, FiFileText, FiX } from 'react-icons/fi';
+import { FiSearch, FiUsers, FiCheckCircle, FiClock, FiGrid, FiUserPlus, FiSend, FiList, FiPlus, FiEye, FiEdit2, FiTrash2, FiAlertCircle, FiDownload, FiUpload, FiFileText, FiX, FiCalendar } from 'react-icons/fi';
 import { formatDate } from '@/helpers/dateHelpers';
+import { WEEK_DAYS, getEmployeeWeeklyOffDays } from '@/helpers/weeklyOff';
 
 export default function Index({ employees, status, filter: initialFilter = '', search: initialSearch = '', stats = {}, companies = [] }) {
-    const { auth } = usePage().props;
+    const page = usePage();
+    const auth = page.props?.auth;
+    const pageUrl = page.url;
     const user = auth?.user || {};
+    const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const canBulkActions = hasPermission(user, 'create-employees') || hasPermission(user, 'edit-employees');
+    const isBulkWeeklyOffParam = initialParams.get('bulk_mode') === 'weekly_off';
     const [searchTerm, setSearchTerm] = useState(initialSearch || '');
-    const filter = initialFilter || (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('filter') || '' : '');
-    const [departmentId, setDepartmentId] = useState(new URLSearchParams(window.location.search).get('department_id') || '');
-    const departments = usePage().props.departments || [];
+    const filter = initialFilter || initialParams.get('filter') || '';
+    const [departmentId, setDepartmentId] = useState(initialParams.get('department_id') || '');
+    const [companyIdFilter] = useState(initialParams.get('company_id') || '');
+    const departments = page.props?.departments || [];
     const [targetCompanyId, setTargetCompanyId] = useState('');
     const [availableDepartments, setAvailableDepartments] = useState([]);
     const [targetDepartmentId, setTargetDepartmentId] = useState('');
     const [selectedEmployees, setSelectedEmployees] = useState([]);
     const [processingTransfer, setProcessingTransfer] = useState(false);
-    const [isSelectionMode, setIsSelectionMode] = useState(false);
+    const [isSelectionMode, setIsSelectionMode] = useState(Boolean(canBulkActions && isBulkWeeklyOffParam));
+    const [bulkModeType, setBulkModeType] = useState(canBulkActions && isBulkWeeklyOffParam ? 'weekly_off' : '');
     const [showTransferModal, setShowTransferModal] = useState(false);
+
+    // Bulk Weekly Off State
+    const [showWeeklyOffModal, setShowWeeklyOffModal] = useState(false);
+    const [weeklyOffDays, setWeeklyOffDays] = useState(['Friday']);
+    const [weeklyOffEffectiveDate, setWeeklyOffEffectiveDate] = useState(new Date().toLocaleDateString('en-CA'));
+    const [weeklyOffMode, setWeeklyOffMode] = useState('upsert_date');
+    const [processingWeeklyOff, setProcessingWeeklyOff] = useState(false);
+    const [weeklyOffErrors, setWeeklyOffErrors] = useState({});
 
     // Import State
     const [showImportModal, setShowImportModal] = useState(false);
@@ -62,13 +78,25 @@ const [categoryFilter, setCategoryFilter] = useState('');
         });
     };
 
+    // Activate bulk weekly off selection mode when redirected from Shift Roster (?bulk_mode=weekly_off)
+    useEffect(() => {
+        if (typeof window === 'undefined' || !canBulkActions) return;
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('bulk_mode') === 'weekly_off') {
+            setIsSelectionMode(true);
+            setBulkModeType('weekly_off');
+        }
+    }, [pageUrl, canBulkActions]);
+
     const handleSearch = (e) => {
         if (e) e.preventDefault();
         router.get(route('employees.index'), {
             search: searchTerm,
             status,
             filter,
-            department_id: departmentId
+            department_id: departmentId,
+            ...(companyIdFilter ? { company_id: companyIdFilter } : {}),
+            ...(bulkModeType ? { bulk_mode: bulkModeType } : {}),
         }, { preserveState: true });
     };
 
@@ -81,8 +109,12 @@ const [categoryFilter, setCategoryFilter] = useState('');
 
     // Bulk Actions
     const toggleSelectionMode = () => {
-        setIsSelectionMode(!isSelectionMode);
+        const nextMode = !isSelectionMode;
+        setIsSelectionMode(nextMode);
         setSelectedEmployees([]);
+        if (!nextMode) {
+            setBulkModeType('');
+        }
     };
 
     const toggleEmployeeSelection = (employeeId) => {
@@ -166,6 +198,39 @@ const [categoryFilter, setCategoryFilter] = useState('');
             onError: () => {
                 setProcessingTransfer(false);
             }
+        });
+    };
+
+    const toggleWeeklyOffDay = (day) => {
+        setWeeklyOffErrors((prev) => ({ ...prev, weekly_off_days: undefined }));
+        setWeeklyOffDays((prev) =>
+            prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day],
+        );
+    };
+
+    const handleBulkWeeklyOff = () => {
+        if (selectedEmployees.length === 0 || weeklyOffDays.length === 0 || !weeklyOffEffectiveDate) return;
+
+        setProcessingWeeklyOff(true);
+        setWeeklyOffErrors({});
+        router.post(route('employees.bulk-weekly-off'), {
+            employee_ids: selectedEmployees,
+            weekly_off_days: weeklyOffDays,
+            effective_date: weeklyOffEffectiveDate,
+            mode: weeklyOffMode,
+        }, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setShowWeeklyOffModal(false);
+                setIsSelectionMode(false);
+                setSelectedEmployees([]);
+                setProcessingWeeklyOff(false);
+                setWeeklyOffErrors({});
+            },
+            onError: (errs) => {
+                setWeeklyOffErrors(errs || {});
+                setProcessingWeeklyOff(false);
+            },
         });
     };
 
@@ -382,6 +447,52 @@ const [categoryFilter, setCategoryFilter] = useState('');
                     ))}
                 </div>
 
+                {/* Bulk Weekly Off Redirect Mode Banner */}
+                {isSelectionMode && bulkModeType === 'weekly_off' && (
+                    <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+                        <div className="flex items-start sm:items-center gap-3">
+                            <div className="p-2 bg-indigo-600 text-white rounded-lg shrink-0">
+                                <FiCalendar className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <h4 className="text-sm font-semibold text-indigo-950">Bulk Weekly Off Selection Mode</h4>
+                                <p className="text-xs text-indigo-700">
+                                    Select the employees below (click cards or checkboxes), then click <span className="font-semibold">Set Weekly Off</span> to assign one or more weekly off days.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                onClick={handleSelectAll}
+                                className="px-3 py-1.5 bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-medium transition-colors"
+                            >
+                                {selectedEmployees.length === employees.data.length && employees.data.length > 0 ? 'Deselect All' : 'Select All'}
+                            </button>
+                            {selectedEmployees.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setWeeklyOffErrors({});
+                                        setShowWeeklyOffModal(true);
+                                    }}
+                                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium shadow-sm transition-colors flex items-center gap-1.5"
+                                >
+                                    <FiCalendar className="w-3.5 h-3.5" />
+                                    Set Weekly Off ({selectedEmployees.length})
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={toggleSelectionMode}
+                                className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg transition-colors"
+                            >
+                                Exit Mode
+                            </button>
+                        </div>
+                    </div>
+                )}
+
                 {/* Actions Bar */}
                 <div className="bg-white rounded-lg shadow-sm p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-3">
@@ -404,7 +515,7 @@ const [categoryFilter, setCategoryFilter] = useState('');
 
                     <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                         {/* Bulk Action Toggle */}
-                        {hasPermission(user, 'create-employees') && ( // Assuming create-employees implies management
+                        {(hasPermission(user, 'create-employees') || hasPermission(user, 'edit-employees')) && (
                             <>
                                 {isSelectionMode ? (
                                     <>
@@ -421,13 +532,27 @@ const [categoryFilter, setCategoryFilter] = useState('');
                                         </div>
 
                                         {selectedEmployees.length > 0 && (
-                                            <button
-                                                onClick={() => setShowTransferModal(true)}
-                                                className="bg-primary text-white px-4 py-2 rounded-lg hover:brightness-110 shadow-lg shadow-primary/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
-                                            >
-                                                <FiSend className="w-4 h-4" />
-                                                Transfer Selected
-                                            </button>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setWeeklyOffErrors({});
+                                                        setShowWeeklyOffModal(true);
+                                                    }}
+                                                    className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
+                                                >
+                                                    <FiCalendar className="w-4 h-4" />
+                                                    Set Weekly Off
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowTransferModal(true)}
+                                                    className="bg-primary text-white px-4 py-2 rounded-lg hover:brightness-110 shadow-lg shadow-primary/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
+                                                >
+                                                    <FiSend className="w-4 h-4" />
+                                                    Transfer Selected
+                                                </button>
+                                            </div>
                                         )}
 
                                         <button
@@ -571,6 +696,18 @@ const [categoryFilter, setCategoryFilter] = useState('');
                                                 <span className="text-slate-500 font-normal">Department:</span>
                                                 <span className="text-slate-900 font-semibold truncate max-w-24">{employee.department?.name || 'N/A'}</span>
                                             </div>
+                                            {(() => {
+                                                const activeOffs = getEmployeeWeeklyOffDays(employee, new Date().toLocaleDateString('en-CA'));
+                                                if (activeOffs.length === 0) return null;
+                                                return (
+                                                    <div className="flex items-center justify-between text-xs">
+                                                        <span className="text-slate-500 font-normal">Weekly Off:</span>
+                                                        <span className="text-indigo-700 font-semibold truncate max-w-[125px]" title={activeOffs.join(', ')}>
+                                                            {activeOffs.map(d => d.slice(0, 3)).join(', ')}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })()}
                                             <div className="mt-2 pt-2 border-t border-slate-50 flex items-center justify-between">
                                                 <span className={`px-2 py-0.5 rounded-md text-[10px] font-normal uppercase tracking-normal ${employee.manual_status === 'waiting' ? 'bg-amber-50 text-amber-600' :
                                                     employee.is_active ? 'bg-emerald-50 text-emerald-600' :
@@ -711,6 +848,174 @@ const [categoryFilter, setCategoryFilter] = useState('');
                             ) : (
                                 'Confirm Transfer'
                             )}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Bulk Weekly Off Modal */}
+            <Modal show={showWeeklyOffModal} onClose={() => !processingWeeklyOff && setShowWeeklyOffModal(false)}>
+                <div className="p-6">
+                    <div className="flex items-center gap-3 border-b border-slate-100 pb-4 mb-4">
+                        <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
+                            <FiCalendar className="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h3 className="text-lg font-medium text-slate-900">Set Bulk Weekly Off</h3>
+                            <p className="text-xs text-slate-500">
+                                Assign one or more weekly off days for <span className="font-semibold text-indigo-600">{selectedEmployees.length}</span> selected employee(s)
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="mb-4 flex flex-wrap gap-1.5">
+                        {selectedEmployees.slice(0, 6).map((id) => {
+                            const emp = employees.data?.find((e) => e.id === id);
+                            if (!emp) return null;
+                            return (
+                                <span key={id} className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                                    {emp.name}
+                                </span>
+                            );
+                        })}
+                        {selectedEmployees.length > 6 && (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700">
+                                +{selectedEmployees.length - 6} more
+                            </span>
+                        )}
+                    </div>
+
+                    {Object.keys(weeklyOffErrors).length > 0 && (
+                        <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 space-y-1">
+                            {Object.values(weeklyOffErrors).map((msg, idx) => (
+                                <div key={idx}>{msg}</div>
+                            ))}
+                        </div>
+                    )}
+
+                    <div className="space-y-4">
+                        <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                                    Weekly Off Day(s) * <span className="text-indigo-600 normal-case font-medium">({weeklyOffDays.length} selected)</span>
+                                </label>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                    <button
+                                        type="button"
+                                        onClick={() => setWeeklyOffDays(['Friday', 'Saturday'])}
+                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                    >
+                                        Fri + Sat
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setWeeklyOffDays(['Saturday', 'Sunday'])}
+                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                    >
+                                        Sat + Sun
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setWeeklyOffDays(['Friday'])}
+                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                    >
+                                        Friday
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setWeeklyOffDays(['Sunday'])}
+                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                    >
+                                        Sunday
+                                    </button>
+                                    {weeklyOffDays.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setWeeklyOffDays([])}
+                                            className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 font-medium transition-colors"
+                                        >
+                                            Clear
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                                {WEEK_DAYS.map((day) => {
+                                    const active = weeklyOffDays.includes(day);
+                                    return (
+                                        <button
+                                            key={day}
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => toggleWeeklyOffDay(day)}
+                                            className={`py-2 px-1 rounded-lg text-xs font-medium border transition-all ${
+                                                active
+                                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-indigo-300'
+                                            }`}
+                                        >
+                                            {day.slice(0, 3)}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {weeklyOffDays.length > 0 && (
+                                <p className="mt-1.5 text-[11px] text-indigo-700 font-medium">
+                                    Selected: {WEEK_DAYS.filter((d) => weeklyOffDays.includes(d)).join(', ')}
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                                    Effective From *
+                                </label>
+                                <input
+                                    type="date"
+                                    value={weeklyOffEffectiveDate}
+                                    onChange={(e) => setWeeklyOffEffectiveDate(e.target.value)}
+                                    className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                    required
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                                    Conflict / History Mode
+                                </label>
+                                <select
+                                    value={weeklyOffMode}
+                                    onChange={(e) => setWeeklyOffMode(e.target.value)}
+                                    className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                >
+                                    <option value="upsert_date">Add / Update for Effective Date</option>
+                                    <option value="replace_all">Replace All Previous Overrides</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+                            Staff-wise weekly offs override branch defaults starting on the selected effective date (preserving historical attendance & payroll calculations before that date unless replaced).
+                        </p>
+                    </div>
+
+                    <div className="mt-6 flex justify-end gap-3">
+                        <button
+                            type="button"
+                            onClick={() => setShowWeeklyOffModal(false)}
+                            className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 text-sm font-medium"
+                            disabled={processingWeeklyOff}
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleBulkWeeklyOff}
+                            disabled={processingWeeklyOff || weeklyOffDays.length === 0 || !weeklyOffEffectiveDate || selectedEmployees.length === 0}
+                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-sm text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                        >
+                            <FiCalendar className="w-4 h-4" />
+                            <span>{processingWeeklyOff ? 'Applying...' : 'Apply Weekly Off'}</span>
                         </button>
                     </div>
                 </div>

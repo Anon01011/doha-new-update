@@ -15,6 +15,8 @@ export default function MultiCheckboxSelect({
     searchable = true,
     disabled = false,
     required = false,
+    emptyPlaceholder = null,
+    emptyMessage = 'No matching options found.',
     error,
 }) {
     const [isOpen, setIsOpen] = useState(false);
@@ -103,9 +105,9 @@ export default function MultiCheckboxSelect({
     };
 
     // Text to display on the button
-    let buttonText = placeholder;
-    if (selectedValues.length > 0) {
-        if (options.length > 0 && selectedValues.length === options.length) {
+    let buttonText = options.length === 0 && emptyPlaceholder ? emptyPlaceholder : placeholder;
+    if (selectedValues.length > 0 && options.length > 0) {
+        if (selectedValues.length === options.length) {
             buttonText = 'All Selected';
         } else {
             const selectedLabels = options
@@ -198,21 +200,23 @@ export default function MultiCheckboxSelect({
                         </div>
                     )}
 
-                    <div className="flex items-center justify-between px-2.5 py-1.5 bg-slate-50 rounded-lg mb-1.5 text-xs text-slate-600">
-                        <label className="flex items-center gap-2 cursor-pointer select-none">
-                            <Checkbox
-                                checked={isAllFilteredSelected}
-                                onChange={handleSelectAllFiltered}
-                                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                            />
-                            <span className="font-semibold text-slate-700">
-                                {isAllFilteredSelected ? 'Deselect All' : 'Select All'}
+                    {options.length > 0 && (
+                        <div className="flex items-center justify-between px-2.5 py-1.5 bg-slate-50 rounded-lg mb-1.5 text-xs text-slate-600">
+                            <label className="flex items-center gap-2 cursor-pointer select-none">
+                                <Checkbox
+                                    checked={isAllFilteredSelected}
+                                    onChange={handleSelectAllFiltered}
+                                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                <span className="font-semibold text-slate-700">
+                                    {isAllFilteredSelected ? 'Deselect All' : 'Select All'}
+                                </span>
+                            </label>
+                            <span className="text-[11px] text-slate-400 font-medium">
+                                {selectedValues.length} of {options.length}
                             </span>
-                        </label>
-                        <span className="text-[11px] text-slate-400 font-medium">
-                            {selectedValues.length} of {options.length}
-                        </span>
-                    </div>
+                        </div>
+                    )}
 
                     <div className="space-y-0.5 overflow-y-auto max-h-48 pr-1 divide-y divide-slate-100/50">
                         {filteredOptions.length > 0 ? (
@@ -238,7 +242,7 @@ export default function MultiCheckboxSelect({
                             })
                         ) : (
                             <div className="py-4 text-center text-xs text-slate-400">
-                                No matching options found.
+                                {emptyMessage}
                             </div>
                         )}
                     </div>
