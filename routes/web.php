@@ -33,6 +33,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+    Route::get('employees', [EmployeeController::class, 'index'])->name('employees.index');
     Route::post('employees/bulk-weekly-off', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'bulkStore'])
         ->middleware('permission:manage-bulk-weekly-off')
         ->name('employees.bulk-weekly-off');
@@ -51,7 +52,7 @@ Route::middleware('auth')->group(function () {
         Route::post('salary-modifications/{id}/approve', [\App\Http\Controllers\SalaryModificationController::class, 'approve'])->name('salary-modifications.approve');
         Route::post('salary-modifications/{id}/reject', [\App\Http\Controllers\SalaryModificationController::class, 'reject'])->name('salary-modifications.reject');
 
-        Route::resource('employees', EmployeeController::class);
+        Route::resource('employees', EmployeeController::class)->except(['index']);
         // Staff-wise Weekly Off (nested under employee)
         Route::get('employees/{employee}/weekly-offs', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'index'])->name('employees.weekly-offs.index');
         Route::post('employees/{employee}/weekly-offs', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'store'])->name('employees.weekly-offs.store');

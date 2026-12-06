@@ -452,6 +452,10 @@ class WeeklyOffServiceTest extends TestCase
         $customUser->roles()->sync([$customRole->id]);
 
         $this->actingAs($customUser)
+            ->get(route('employees.index', ['bulk_mode' => 'weekly_off']))
+            ->assertOk();
+
+        $this->actingAs($customUser)
             ->post(route('employees.bulk-weekly-off'), [
                 'employee_ids' => [$empA->id],
                 'weekly_off_days' => ['Wednesday'],

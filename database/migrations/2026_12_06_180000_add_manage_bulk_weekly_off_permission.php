@@ -3,6 +3,7 @@
 use App\Models\Permission;
 use App\Models\Role;
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\Cache;
 
 return new class extends Migration
 {
@@ -26,6 +27,8 @@ return new class extends Migration
                 $role->permissions()->syncWithoutDetaching([$permission->id]);
             }
         }
+
+        Cache::forget('all_active_permissions');
     }
 
     /**

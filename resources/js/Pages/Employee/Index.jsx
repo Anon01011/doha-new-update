@@ -51,7 +51,7 @@ export default function Index({ employees, status, filter: initialFilter = '', s
     const [importCompanyId, setImportCompanyId] = useState('');
     const [isImporting, setIsImporting] = useState(false);
     const [importError, setImportError] = useState('');
-const [categoryFilter, setCategoryFilter] = useState('');
+    const [categoryFilter, setCategoryFilter] = useState('');
 
     const [confirmingAction, setConfirmingAction] = useState({
         show: false,
@@ -203,6 +203,19 @@ const [categoryFilter, setCategoryFilter] = useState('');
         });
     };
 
+    const openWeeklyOffModal = () => {
+        setWeeklyOffErrors({});
+        const todayStr = new Date().toLocaleDateString('en-CA');
+        const firstEmp = employees.data?.find((e) => selectedEmployees.includes(e.id));
+        const currentDays = firstEmp ? getEmployeeWeeklyOffDays(firstEmp, todayStr) : [];
+        if (currentDays.length > 0) {
+            setWeeklyOffDays(currentDays);
+        } else {
+            setWeeklyOffDays(['Friday']);
+        }
+        setShowWeeklyOffModal(true);
+    };
+
     const toggleWeeklyOffDay = (day) => {
         setWeeklyOffErrors((prev) => ({ ...prev, weekly_off_days: undefined }));
         setWeeklyOffDays((prev) =>
@@ -225,12 +238,14 @@ const [categoryFilter, setCategoryFilter] = useState('');
             onSuccess: () => {
                 setShowWeeklyOffModal(false);
                 setIsSelectionMode(false);
+                setBulkModeType('');
                 setSelectedEmployees([]);
-                setProcessingWeeklyOff(false);
                 setWeeklyOffErrors({});
             },
             onError: (errs) => {
                 setWeeklyOffErrors(errs || {});
+            },
+            onFinish: () => {
                 setProcessingWeeklyOff(false);
             },
         });
@@ -394,23 +409,20 @@ const [categoryFilter, setCategoryFilter] = useState('');
                                         router.get(route('employees.index'), { ...stat.filter, search: searchTerm, department_id: departmentId });
                                     }
                                 }}
-                                className={`bg-white rounded-lg border p-4 shadow-sm group hover:shadow-md transition-all ${
-                                    stat.filter ? 'cursor-pointer' : ''
-                                } ${
-                                    isSelected
+                                className={`bg-white rounded-lg border p-4 shadow-sm group hover:shadow-md transition-all ${stat.filter ? 'cursor-pointer' : ''
+                                    } ${isSelected
                                         ? isNewHireCard
                                             ? 'border-rose-500 ring-2 ring-rose-500/20'
                                             : 'border-primary ring-2 ring-primary/20'
                                         : 'border-slate-200'
-                                }`}>
+                                    }`}>
                                 <div className="flex items-center justify-between">
                                     <div>
                                         <p className="text-xs font-normal text-slate-500 mb-1">{stat.label}</p>
-                                        <p className={`text-2xl font-normal transition-colors ${
-                                            isSelected
+                                        <p className={`text-2xl font-normal transition-colors ${isSelected
                                                 ? isNewHireCard ? 'text-rose-600 font-semibold' : 'text-primary font-semibold'
                                                 : 'text-slate-900 group-hover:text-primary'
-                                        }`}>
+                                            }`}>
                                             {stat.value || 0}
                                         </p>
                                     </div>
@@ -474,10 +486,7 @@ const [categoryFilter, setCategoryFilter] = useState('');
                             {selectedEmployees.length > 0 && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setWeeklyOffErrors({});
-                                        setShowWeeklyOffModal(true);
-                                    }}
+                                    onClick={openWeeklyOffModal}
                                     className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium shadow-sm transition-colors flex items-center gap-1.5"
                                 >
                                     <FiCalendar className="w-3.5 h-3.5" />
@@ -538,10 +547,7 @@ const [categoryFilter, setCategoryFilter] = useState('');
                                                 {canBulkWeeklyOff && (
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            setWeeklyOffErrors({});
-                                                            setShowWeeklyOffModal(true);
-                                                        }}
+                                                        onClick={openWeeklyOffModal}
                                                         className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
                                                     >
                                                         <FiCalendar className="w-4 h-4" />
@@ -954,11 +960,10 @@ const [categoryFilter, setCategoryFilter] = useState('');
                                             type="button"
                                             aria-pressed={active}
                                             onClick={() => toggleWeeklyOffDay(day)}
-                                            className={`py-2 px-1 rounded-lg text-xs font-medium border transition-all ${
-                                                active
+                                            className={`py-2 px-1 rounded-lg text-xs font-medium border transition-all ${active
                                                     ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                                                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-indigo-300'
-                                            }`}
+                                                }`}
                                         >
                                             {day.slice(0, 3)}
                                         </button>

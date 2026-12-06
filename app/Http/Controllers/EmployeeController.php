@@ -83,7 +83,7 @@ class EmployeeController extends Controller
     public function index(Request $request)
     {
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->hasPermission('view-employees')) {
+        if (!$user->isAdmin() && !$user->hasPermission('view-employees') && !$user->hasPermission('manage-bulk-weekly-off')) {
             abort(403, 'Unauthorized. You do not have permission to view employees.');
         }
 
