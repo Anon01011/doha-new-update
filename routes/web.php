@@ -33,11 +33,13 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+    Route::post('employees/bulk-weekly-off', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'bulkStore'])
+        ->middleware('permission:manage-bulk-weekly-off')
+        ->name('employees.bulk-weekly-off');
 
     // Admin, HR, and Manager only routes
     Route::middleware('role:admin,hr,manager')->group(function () {
         Route::post('employees/bulk-transfer', [EmployeeController::class, 'bulkTransfer'])->name('employees.bulk-transfer');
-        Route::post('employees/bulk-weekly-off', [\App\Http\Controllers\EmployeeWeeklyOffController::class, 'bulkStore'])->name('employees.bulk-weekly-off');
         Route::post('employees/{employee}/approve', [EmployeeController::class, 'approve'])->name('employees.approve');
         Route::post('employees/{employee}/unlock', [EmployeeController::class, 'unlockProfile'])->name('employees.unlock');
         Route::get('employees/export', [EmployeeController::class, 'export'])->name('employees.export');

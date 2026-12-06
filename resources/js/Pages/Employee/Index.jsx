@@ -19,7 +19,9 @@ export default function Index({ employees, status, filter: initialFilter = '', s
     const pageUrl = page.url;
     const user = auth?.user || {};
     const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
-    const canBulkActions = hasPermission(user, 'create-employees') || hasPermission(user, 'edit-employees');
+    const canBulkTransfer = hasPermission(user, 'create-employees') || hasPermission(user, 'edit-employees');
+    const canBulkWeeklyOff = hasPermission(user, 'manage-bulk-weekly-off');
+    const canBulkActions = canBulkTransfer || canBulkWeeklyOff;
     const isBulkWeeklyOffParam = initialParams.get('bulk_mode') === 'weekly_off';
     const [searchTerm, setSearchTerm] = useState(initialSearch || '');
     const filter = initialFilter || initialParams.get('filter') || '';
@@ -31,8 +33,8 @@ export default function Index({ employees, status, filter: initialFilter = '', s
     const [targetDepartmentId, setTargetDepartmentId] = useState('');
     const [selectedEmployees, setSelectedEmployees] = useState([]);
     const [processingTransfer, setProcessingTransfer] = useState(false);
-    const [isSelectionMode, setIsSelectionMode] = useState(Boolean(canBulkActions && isBulkWeeklyOffParam));
-    const [bulkModeType, setBulkModeType] = useState(canBulkActions && isBulkWeeklyOffParam ? 'weekly_off' : '');
+    const [isSelectionMode, setIsSelectionMode] = useState(Boolean(canBulkWeeklyOff && isBulkWeeklyOffParam));
+    const [bulkModeType, setBulkModeType] = useState(canBulkWeeklyOff && isBulkWeeklyOffParam ? 'weekly_off' : '');
     const [showTransferModal, setShowTransferModal] = useState(false);
 
     // Bulk Weekly Off State
@@ -80,13 +82,13 @@ const [categoryFilter, setCategoryFilter] = useState('');
 
     // Activate bulk weekly off selection mode when redirected from Shift Roster (?bulk_mode=weekly_off)
     useEffect(() => {
-        if (typeof window === 'undefined' || !canBulkActions) return;
+        if (typeof window === 'undefined' || !canBulkWeeklyOff) return;
         const params = new URLSearchParams(window.location.search);
         if (params.get('bulk_mode') === 'weekly_off') {
             setIsSelectionMode(true);
             setBulkModeType('weekly_off');
         }
-    }, [pageUrl, canBulkActions]);
+    }, [pageUrl, canBulkWeeklyOff]);
 
     const handleSearch = (e) => {
         if (e) e.preventDefault();
@@ -448,7 +450,7 @@ const [categoryFilter, setCategoryFilter] = useState('');
                 </div>
 
                 {/* Bulk Weekly Off Redirect Mode Banner */}
-                {isSelectionMode && bulkModeType === 'weekly_off' && (
+                {isSelectionMode && bulkModeType === 'weekly_off' && canBulkWeeklyOff && (
                     <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
                         <div className="flex items-start sm:items-center gap-3">
                             <div className="p-2 bg-indigo-600 text-white rounded-lg shrink-0">
@@ -515,7 +517,7 @@ const [categoryFilter, setCategoryFilter] = useState('');
 
                     <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                         {/* Bulk Action Toggle */}
-                        {(hasPermission(user, 'create-employees') || hasPermission(user, 'edit-employees')) && (
+                        {canBulkActions && (
                             <>
                                 {isSelectionMode ? (
                                     <>
@@ -533,25 +535,29 @@ const [categoryFilter, setCategoryFilter] = useState('');
 
                                         {selectedEmployees.length > 0 && (
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setWeeklyOffErrors({});
-                                                        setShowWeeklyOffModal(true);
-                                                    }}
-                                                    className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
-                                                >
-                                                    <FiCalendar className="w-4 h-4" />
-                                                    Set Weekly Off
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setShowTransferModal(true)}
-                                                    className="bg-primary text-white px-4 py-2 rounded-lg hover:brightness-110 shadow-lg shadow-primary/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
-                                                >
-                                                    <FiSend className="w-4 h-4" />
-                                                    Transfer Selected
-                                                </button>
+                                                {canBulkWeeklyOff && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setWeeklyOffErrors({});
+                                                            setShowWeeklyOffModal(true);
+                                                        }}
+                                                        className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
+                                                    >
+                                                        <FiCalendar className="w-4 h-4" />
+                                                        Set Weekly Off
+                                                    </button>
+                                                )}
+                                                {canBulkTransfer && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowTransferModal(true)}
+                                                        className="bg-primary text-white px-4 py-2 rounded-lg hover:brightness-110 shadow-lg shadow-primary/20 active:scale-95 text-sm font-normal transition-colors flex items-center gap-2"
+                                                    >
+                                                        <FiSend className="w-4 h-4" />
+                                                        Transfer Selected
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
 

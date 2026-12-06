@@ -69,6 +69,7 @@ class RolePermissionSeeder extends Seeder
             ['name' => 'Approve Salary Modifications', 'slug' => 'approve-salary-modifications', 'module' => 'employee', 'description' => 'Can review, approve, or reject pending employee salary modification requests'],
             ['name' => 'Create Employees', 'slug' => 'create-employees', 'module' => 'employee', 'description' => 'Can create new employees'],
             ['name' => 'Edit Employees', 'slug' => 'edit-employees', 'module' => 'employee', 'description' => 'Can edit employee information'],
+            ['name' => 'Manage Bulk Weekly Off', 'slug' => 'manage-bulk-weekly-off', 'module' => 'employee', 'description' => 'Can bulk assign and update weekly off days for multiple employees'],
             ['name' => 'Delete Employees', 'slug' => 'delete-employees', 'module' => 'employee', 'description' => 'Can delete employees'],
 
             // Attendance Module
@@ -230,6 +231,7 @@ class RolePermissionSeeder extends Seeder
         $managerPermissions = collect($permissionModels)->filter(function ($p) {
             return in_array($p->slug, [
                 'view-employees',
+                'manage-bulk-weekly-off',
                 'view-attendance',
                 'view-live-attendance',
                 'view-leave-requests',

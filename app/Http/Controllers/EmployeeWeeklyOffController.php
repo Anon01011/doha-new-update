@@ -15,9 +15,13 @@ class EmployeeWeeklyOffController extends Controller
         'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
     ];
 
-    private function assertCanEditWeeklyOff($user, ?Employee $employee = null): void
+    private function assertCanEditWeeklyOff($user, ?Employee $employee = null, string $requiredPermission = 'edit-employees'): void
     {
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('edit-employees')) {
+        if ($requiredPermission === 'manage-bulk-weekly-off') {
+            if (!$user->isAdmin() && !$user->hasPermission('manage-bulk-weekly-off')) {
+                abort(403, 'Unauthorized. You do not have permission to update bulk weekly off.');
+            }
+        } elseif (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('edit-employees')) {
             abort(403, 'Unauthorized.');
         }
 
@@ -36,7 +40,7 @@ class EmployeeWeeklyOffController extends Controller
     public function bulkStore(Request $request)
     {
         $user = auth()->user();
-        $this->assertCanEditWeeklyOff($user);
+        $this->assertCanEditWeeklyOff($user, null, 'manage-bulk-weekly-off');
 
         $validated = $request->validate([
             'employee_ids'     => 'required|array|min:1',

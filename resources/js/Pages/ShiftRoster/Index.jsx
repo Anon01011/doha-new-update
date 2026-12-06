@@ -736,11 +736,7 @@ export default function Index({
 
     const { auth } = usePage().props;
     const currentUser = auth?.user || {};
-    const canBulkWeeklyOff = !isEmployee && (
-        currentUser?.role === 'admin' ||
-        hasPermission(currentUser, 'edit-employees') ||
-        hasPermission(currentUser, 'create-employees')
-    );
+    const canBulkWeeklyOff = !isEmployee && hasPermission(currentUser, 'manage-bulk-weekly-off');
     const bulkWeeklyOffHref = route('employees.index', {
         bulk_mode: 'weekly_off',
         ...(selectedCompany ? { company_id: selectedCompany } : {}),

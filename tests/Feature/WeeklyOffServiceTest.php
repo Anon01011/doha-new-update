@@ -345,4 +345,121 @@ class WeeklyOffServiceTest extends TestCase
         // Falls back to branch Sunday
         $this->assertEquals(['Sunday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp1->fresh(), '2026-09-20'));
     }
+
+    public function test_bulk_weekly_off_requires_manage_bulk_weekly_off_permission_and_default_roles(): void
+    {
+        $branchA = Company::create(['name' => 'Perm Branch A', 'weekly_off_days' => ['Friday']]);
+        $branchB = Company::create(['name' => 'Perm Branch B', 'weekly_off_days' => ['Friday']]);
+
+        // Ensure seeder creates/assigns permission properly on default roles
+        $this->seed(\Database\Seeders\RolePermissionSeeder::class);
+
+        $perm = Permission::where('slug', 'manage-bulk-weekly-off')->first();
+        $this->assertNotNull($perm);
+        $this->assertEquals('employee', $perm->module);
+
+        $adminRole = Role::where('slug', 'admin')->firstOrFail();
+        $hrRole = Role::where('slug', 'hr')->firstOrFail();
+        $managerRole = Role::where('slug', 'manager')->firstOrFail();
+        $financeRole = Role::where('slug', 'finance')->firstOrFail();
+        $employeeRole = Role::where('slug', 'employee')->firstOrFail();
+
+        $this->assertTrue($adminRole->permissions()->where('slug', 'manage-bulk-weekly-off')->exists());
+        $this->assertTrue($hrRole->permissions()->where('slug', 'manage-bulk-weekly-off')->exists());
+        $this->assertTrue($managerRole->permissions()->where('slug', 'manage-bulk-weekly-off')->exists());
+        $this->assertFalse($financeRole->permissions()->where('slug', 'manage-bulk-weekly-off')->exists());
+        $this->assertFalse($employeeRole->permissions()->where('slug', 'manage-bulk-weekly-off')->exists());
+
+        $empA = Employee::create(['name' => 'Perm Emp A', 'gender' => 'Male', 'company_id' => $branchA->id, 'employee_code' => 'PWO-A']);
+        $empB = Employee::create(['name' => 'Perm Emp B', 'gender' => 'Male', 'company_id' => $branchB->id, 'employee_code' => 'PWO-B']);
+
+        // 1. Default Manager (has manage-bulk-weekly-off) can bulk-update Branch A employees, but blocked on Branch B
+        $manager = User::create([
+            'name' => 'Branch A Manager',
+            'email' => 'mgr.pwo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'manager',
+            'company_id' => $branchA->id,
+        ]);
+        $manager->roles()->sync([$managerRole->id]);
+
+        $this->actingAs($manager)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA->id],
+                'weekly_off_days' => ['Saturday', 'Sunday'],
+                'effective_date' => '2026-10-01',
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEqualsCanonicalizing(['Saturday', 'Sunday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empA->fresh(), '2026-10-03'));
+
+        $this->actingAs($manager)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empB->id],
+                'weekly_off_days' => ['Sunday'],
+                'effective_date' => '2026-10-01',
+            ])
+            ->assertStatus(403);
+
+        // 2. Finance user without manage-bulk-weekly-off is denied 403
+        $finance = User::create([
+            'name' => 'Finance User',
+            'email' => 'fin.pwo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'finance',
+            'company_id' => $branchA->id,
+        ]);
+        $finance->roles()->sync([$financeRole->id]);
+
+        $this->actingAs($finance)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA->id],
+                'weekly_off_days' => ['Monday'],
+                'effective_date' => '2026-10-05',
+            ])
+            ->assertStatus(403);
+
+        // 3. Even HR with edit-employees is denied 403 if manage-bulk-weekly-off is revoked from HR role
+        $hrRole->permissions()->detach($perm->id);
+        $hrUser = User::create([
+            'name' => 'Revoked HR',
+            'email' => 'hr.revoked.pwo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'hr',
+            'company_id' => $branchA->id,
+        ]);
+        $hrUser->roles()->sync([$hrRole->id]);
+
+        $this->actingAs($hrUser->fresh())
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA->id],
+                'weekly_off_days' => ['Tuesday'],
+                'effective_date' => '2026-10-06',
+            ])
+            ->assertStatus(403);
+
+        // 4. Custom role (e.g. shiftmanager) explicitly granted manage-bulk-weekly-off can call route('employees.bulk-weekly-off')
+        $customRole = Role::create(['slug' => 'shiftmanager', 'name' => 'Shift Manager', 'is_active' => true]);
+        $customRole->permissions()->sync([$perm->id]);
+        $customUser = User::create([
+            'name' => 'Shift Supervisor',
+            'email' => 'shift.sup.pwo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'shiftmanager',
+            'company_id' => $branchA->id,
+        ]);
+        $customUser->roles()->sync([$customRole->id]);
+
+        $this->actingAs($customUser)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empA->id],
+                'weekly_off_days' => ['Wednesday'],
+                'effective_date' => '2026-10-07',
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEquals(['Wednesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empA->fresh(), '2026-10-07'));
+    }
 }
