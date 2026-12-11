@@ -193,6 +193,9 @@ class Setting extends Model
     {
         Cache::forget("settings_" . ($companyId ?: '0') . "_" . ($departmentId ?: '0') . "_{$key}");
         Cache::forget("settings_0_0_{$key}");
+        if ($key === 'weekend_days') {
+            Cache::forget('settings_all_weekend_days');
+        }
 
         try {
             $table = config('cache.stores.database.table', 'cache');

@@ -102,12 +102,29 @@ class HandleInertiaRequests extends Middleware
                 'salary_slip_payment_display' => \App\Models\Setting::get('salary_slip_payment_display', 'full_details', $user?->employee?->company_id),
                 'notification_sound_enabled' => \App\Models\Setting::get('notification_sound_enabled', '1', $user?->employee?->company_id) === '1',
                 'notification_sound_file' => \App\Models\Setting::get('notification_sound_file', '/sounds/notification.mp3', $user?->employee?->company_id),
+                ...($this->sharedWeekendSettings($user)),
             ],
             'csrf_token' => csrf_token(),
             'flash' => [
                 'success' => $request->session()->get('success'),
                 'error' => $request->session()->get('error'),
             ],
+        ];
+    }
+
+    /**
+     * Share global and per-branch weekend_days settings once for client-side fallback consistency.
+     */
+    private function sharedWeekendSettings($user): array
+    {
+        $service = app(\App\Services\WeeklyOffService::class);
+        $map = $service->getAllWeekendSettingsMap();
+        $userCompanyId = $user?->employee?->company_id ?: $user?->company_id;
+
+        return [
+            'weekend_days' => $service->getWeekendDaysSetting($userCompanyId ? (int) $userCompanyId : null),
+            'global_weekend_days' => $map['global'],
+            'branch_weekend_days' => $map['branches'],
         ];
     }
 }

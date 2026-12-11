@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Employee;
 use App\Models\EmployeeWeeklyOff;
 use App\Services\EmployeeAuthorizationService;
+use App\Services\WeeklyOffService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
@@ -35,30 +36,45 @@ class EmployeeWeeklyOffController extends Controller
     }
 
     /**
-     * Bulk assign/update staff-wise weekly offs (one or more days) for multiple selected employees.
+     * Bulk assign/update/clear staff-wise weekly offs (one or more days) for multiple selected employees.
      */
     public function bulkStore(Request $request)
     {
         $user = auth()->user();
         $this->assertCanEditWeeklyOff($user, null, 'manage-bulk-weekly-off');
 
-        $validated = $request->validate([
-            'employee_ids'     => 'required|array|min:1',
-            'employee_ids.*'   => 'integer|exists:employees,id',
-            'weekly_off_days'  => 'required_without:weekly_off_day|array|min:1',
-            'weekly_off_days.*'=> 'required|string|in:' . implode(',', $this->validDays),
-            'weekly_off_day'   => 'required_without:weekly_off_days|nullable|string|in:' . implode(',', $this->validDays),
-            'effective_date'   => 'required|date',
-            'mode'             => 'nullable|string|in:upsert_date,replace_all',
-        ]);
+        $modeInput = $request->input('mode', 'upsert_date');
+
+        $rules = [
+            'employee_ids'   => 'required|array|min:1',
+            'employee_ids.*' => 'integer|exists:employees,id',
+            'mode'           => 'nullable|string|in:upsert_date,replace_all,clear_to_default',
+        ];
+
+        if ($modeInput !== 'clear_to_default') {
+            $rules['weekly_off_days']   = 'required_without:weekly_off_day|array|min:1';
+            $rules['weekly_off_days.*'] = 'required|string|in:' . implode(',', $this->validDays);
+            $rules['weekly_off_day']    = 'required_without:weekly_off_days|nullable|string|in:' . implode(',', $this->validDays);
+            $rules['effective_date']    = 'required|date';
+        } else {
+            $rules['effective_date']    = 'nullable|date';
+        }
+
+        $validated = $request->validate($rules);
 
         $employeeIds = array_values(array_unique(array_map('intval', $validated['employee_ids'])));
-        $rawDays = !empty($validated['weekly_off_days'])
-            ? $validated['weekly_off_days']
-            : [$validated['weekly_off_day']];
-        $selectedDays = array_values(array_unique(array_filter($rawDays)));
-        $effectiveDate = Carbon::parse($validated['effective_date'])->toDateString();
         $mode = $validated['mode'] ?? 'upsert_date';
+
+        if ($mode !== 'clear_to_default') {
+            $rawDays = !empty($validated['weekly_off_days'])
+                ? $validated['weekly_off_days']
+                : [$validated['weekly_off_day']];
+            $selectedDays = array_values(array_unique(array_filter($rawDays)));
+            $effectiveDate = Carbon::parse($validated['effective_date'])->toDateString();
+        } else {
+            $selectedDays = [];
+            $effectiveDate = null;
+        }
 
         if (!$user->isAdmin()) {
             $assignedCompanyIds = $user->getAssignedCompanyIds();
@@ -90,9 +106,15 @@ class EmployeeWeeklyOffController extends Controller
         $stats = DB::transaction(function () use ($employeeIds, $selectedDays, $effectiveDate, $mode) {
             $created = 0;
             $updated = 0;
+            $removed = 0;
+
+            if ($mode === 'clear_to_default') {
+                $removed = EmployeeWeeklyOff::whereIn('employee_id', $employeeIds)->delete();
+                return compact('created', 'updated', 'removed');
+            }
 
             if ($mode === 'replace_all') {
-                EmployeeWeeklyOff::whereIn('employee_id', $employeeIds)->delete();
+                $removed = EmployeeWeeklyOff::whereIn('employee_id', $employeeIds)->delete();
                 foreach ($employeeIds as $empId) {
                     foreach ($selectedDays as $day) {
                         EmployeeWeeklyOff::create([
@@ -102,8 +124,11 @@ class EmployeeWeeklyOffController extends Controller
                         ]);
                         $created++;
                     }
+                    if ($removed > 0) {
+                        $updated++;
+                    }
                 }
-                return compact('created', 'updated');
+                return compact('created', 'updated', 'removed');
             }
 
             foreach ($employeeIds as $empId) {
@@ -120,7 +145,7 @@ class EmployeeWeeklyOffController extends Controller
                     ->pluck('id')
                     ->all();
                 if (!empty($toDeleteIds)) {
-                    EmployeeWeeklyOff::whereIn('id', $toDeleteIds)->delete();
+                    $removed += EmployeeWeeklyOff::whereIn('id', $toDeleteIds)->delete();
                 }
 
                 // Add any newly selected days not yet present on this effective_date
@@ -142,10 +167,17 @@ class EmployeeWeeklyOffController extends Controller
                 }
             }
 
-            return compact('created', 'updated');
+            return compact('created', 'updated', 'removed');
         });
 
         $total = count($employeeIds);
+        if ($mode === 'clear_to_default') {
+            return back()->with(
+                'success',
+                "Cleared individual weekly off overrides for {$total} employee(s) ({$stats['removed']} removed). Branch / Global defaults now apply."
+            );
+        }
+
         $daysLabel = implode(', ', $selectedDays);
         return back()->with(
             'success',
@@ -167,6 +199,7 @@ class EmployeeWeeklyOffController extends Controller
             'employee'   => $employee->only(['id', 'name', 'employee_code']),
             'weekly_offs' => $employee->weeklyOffs,
             'branch_weekly_off_days' => $employee->company->weekly_off_days ?? [],
+            'effective_default_days' => app(WeeklyOffService::class)->resolveDefaultWeekendDays($employee->company),
         ]);
     }
 

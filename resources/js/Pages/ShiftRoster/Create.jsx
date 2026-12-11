@@ -1,5 +1,5 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
-import { Head, useForm, router } from '@inertiajs/react';
+import { Head, useForm, usePage, router } from '@inertiajs/react';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
@@ -73,6 +73,7 @@ export default function Create({
     approvedLeaves: initialApprovedLeaves = []
 }) {
     // State management
+    const { appSettings } = usePage().props;
     const [selectedCompany, setSelectedCompany] = useState(initialSelectedCompany || '');
     const [selectedDepartment, setSelectedDepartment] = useState(initialSelectedDepartment || '');
     const [departments, setDepartments] = useState(initialDepartments || []);
@@ -175,17 +176,17 @@ export default function Create({
 
     const isAllSelected = filteredEmployees.length > 0 && filteredEmployees.every(emp => selectedEmployees.includes(emp.id));
 
-    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup, multi-day aware)
+    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup, multi-day & 4-tier aware)
     const weeklyOffLookup = useMemo(() => {
         const lookup = {};
         employees.forEach(emp => {
             lookup[emp.id] = {};
             days.forEach(day => {
-                lookup[emp.id][day.date] = isEmployeeWeeklyOff(emp, day.date, day.day);
+                lookup[emp.id][day.date] = isEmployeeWeeklyOff(emp, day.date, day.day, appSettings);
             });
         });
         return lookup;
-    }, [employees, days]);
+    }, [employees, days, appSettings]);
 
     // Pre-calculate approved leaves lookup: lookup[emp.id][day.date] = leave object | null
     const approvedLeavesLookup = useMemo(() => {

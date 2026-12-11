@@ -1,5 +1,5 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState, useEffect, useRef } from 'react';
 import Avatar from '@/Components/Avatar';
 import ConfirmationModal from '@/Components/ConfirmationModal';
@@ -93,6 +93,7 @@ const fmt = (val) => {
 };
 
 export default function Index({ branches = [], employees, attendances = [], rosters = [], initialCompanyId = null, initialWeekStart = null, attendanceOptions = [], userRole = 'admin', settings }) {
+    const { appSettings } = usePage().props;
     const finalAttendanceOptions = attendanceOptions.length > 0 ? attendanceOptions : defaultAttendanceOptions;
     const isEmployee = userRole === 'employee';
 
@@ -595,7 +596,7 @@ export default function Index({ branches = [], employees, attendances = [], rost
                                             const dateObj = parseDate(day.date) || new Date(day.date);
                                             const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'long' });
                                             const plannedShift = rosterMap[`${emp.id}_${dayName}`];
-                                            const scheduledWeeklyOff = (plannedShift && plannedShift.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date);
+                                            const scheduledWeeklyOff = (plannedShift && plannedShift.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, dayName, appSettings);
                                             const isWeeklyOff = cell.attendance === 'Weekly Off' || (!cell.attendance && scheduledWeeklyOff);
                                             const isLeave = cell.attendance === 'Leave';
 

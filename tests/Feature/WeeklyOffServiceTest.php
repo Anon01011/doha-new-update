@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\EmployeeWeeklyOff;
 use App\Models\Permission;
 use App\Models\Role;
+use App\Models\Setting;
 use App\Models\User;
 use App\Services\WeeklyOffService;
 use Carbon\Carbon;
@@ -465,5 +466,154 @@ class WeeklyOffServiceTest extends TestCase
             ->assertSessionHas('success');
 
         $this->assertEquals(['Wednesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empA->fresh(), '2026-10-07'));
+    }
+
+    public function test_four_tier_weekly_off_hierarchy_respects_staff_branch_and_attendance_settings(): void
+    {
+        $branchWithOffs = Company::create([
+            'name' => 'Branch With Own Offs',
+            'weekly_off_days' => ['Thursday'],
+        ]);
+        $branchUsingBranchSetting = Company::create([
+            'name' => 'Branch Using Branch Setting',
+            'weekly_off_days' => [],
+        ]);
+        $branchUsingGlobalSetting = Company::create([
+            'name' => 'Branch Using Global Setting',
+            'weekly_off_days' => null,
+        ]);
+
+        // Tier 4: Global Attendance Setting weekend_days = ['Sunday']
+        Setting::set('weekend_days', ['Sunday'], 'attendance', 'json', null);
+        // Tier 3: Branch-specific Attendance Setting weekend_days = ['Friday', 'Saturday']
+        Setting::set('weekend_days', ['Friday', 'Saturday'], 'attendance', 'json', $branchUsingBranchSetting->id);
+
+        $empTier2 = Employee::create([
+            'name' => 'Emp Tier 2',
+            'gender' => 'Male',
+            'company_id' => $branchWithOffs->id,
+            'employee_code' => 'T2-01',
+        ]);
+        $empTier3 = Employee::create([
+            'name' => 'Emp Tier 3',
+            'gender' => 'Female',
+            'company_id' => $branchUsingBranchSetting->id,
+            'employee_code' => 'T3-01',
+        ]);
+        $empTier4 = Employee::create([
+            'name' => 'Emp Tier 4',
+            'gender' => 'Male',
+            'company_id' => $branchUsingGlobalSetting->id,
+            'employee_code' => 'T4-01',
+        ]);
+
+        // 2026-11-06 = Friday, 2026-11-07 = Saturday, 2026-11-08 = Sunday, 2026-11-05 = Thursday
+        $this->assertEquals(['Thursday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empTier2, '2026-11-05'));
+        $this->assertEqualsCanonicalizing(['Friday', 'Saturday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empTier3, '2026-11-06'));
+        $this->assertEquals(['Sunday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empTier4, '2026-11-08'));
+
+        // Map builder also resolves 4-tier hierarchy consistently
+        $map = $this->weeklyOffService->buildWeeklyOffMap(collect([$empTier2, $empTier3, $empTier4]));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($empTier2->id, '2026-11-05', $map));
+        $this->assertFalse($this->weeklyOffService->isWeeklyOffFromMap($empTier2->id, '2026-11-08', $map));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($empTier3->id, '2026-11-06', $map));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($empTier3->id, '2026-11-07', $map));
+        $this->assertFalse($this->weeklyOffService->isWeeklyOffFromMap($empTier3->id, '2026-11-08', $map));
+        $this->assertTrue($this->weeklyOffService->isWeeklyOffFromMap($empTier4->id, '2026-11-08', $map));
+        $this->assertFalse($this->weeklyOffService->isWeeklyOffFromMap($empTier4->id, '2026-11-06', $map));
+
+        // Tier 1: Staff-wise override on Tier 4 employee beats Global Attendance Setting
+        EmployeeWeeklyOff::create([
+            'employee_id' => $empTier4->id,
+            'weekly_off_day' => 'Wednesday',
+            'effective_date' => '2026-11-01',
+        ]);
+        $this->assertEquals(['Wednesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empTier4->fresh(), '2026-11-04'));
+        $this->assertFalse($this->weeklyOffService->isWeeklyOff($empTier4->fresh(), '2026-11-08'));
+
+        // Updating Global Setting flushes settings_all_weekend_days cache immediately
+        Setting::set('weekend_days', ['Monday', 'Tuesday'], 'attendance', 'json', null);
+        $empTier4Another = Employee::create([
+            'name' => 'Emp Tier 4 Updated',
+            'gender' => 'Female',
+            'company_id' => $branchUsingGlobalSetting->id,
+            'employee_code' => 'T4-02',
+        ]);
+        $this->assertEqualsCanonicalizing(['Monday', 'Tuesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empTier4Another, '2026-11-09'));
+    }
+
+    public function test_bulk_weekly_off_clear_to_default_reverts_staff_to_branch_or_attendance_settings(): void
+    {
+        $branchWithOff = Company::create(['name' => 'Revert Branch Off', 'weekly_off_days' => ['Friday']]);
+        $branchGlobalOnly = Company::create(['name' => 'Revert Global Off', 'weekly_off_days' => []]);
+        Setting::set('weekend_days', ['Saturday', 'Sunday'], 'attendance', 'json', null);
+
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'is_active' => true]);
+        $admin = User::create([
+            'name' => 'Revert Admin',
+            'email' => 'admin.revert.wo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'admin',
+        ]);
+        $admin->roles()->sync([$adminRole->id]);
+
+        $empBranch = Employee::create(['name' => 'Emp Revert Branch', 'gender' => 'Male', 'company_id' => $branchWithOff->id, 'employee_code' => 'REV-1']);
+        $empGlobal = Employee::create(['name' => 'Emp Revert Global', 'gender' => 'Female', 'company_id' => $branchGlobalOnly->id, 'employee_code' => 'REV-2']);
+
+        EmployeeWeeklyOff::create(['employee_id' => $empBranch->id, 'weekly_off_day' => 'Tuesday', 'effective_date' => '2026-12-01']);
+        EmployeeWeeklyOff::create(['employee_id' => $empGlobal->id, 'weekly_off_day' => 'Wednesday', 'effective_date' => '2026-12-01']);
+
+        $this->assertEquals(['Tuesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empBranch->fresh(), '2026-12-08'));
+        $this->assertEquals(['Wednesday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empGlobal->fresh(), '2026-12-09'));
+
+        // Clear custom staff overrides back to default without requiring weekly_off_days or effective_date
+        $this->actingAs($admin)
+            ->post(route('employees.bulk-weekly-off'), [
+                'employee_ids' => [$empBranch->id, $empGlobal->id],
+                'mode' => 'clear_to_default',
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEquals(0, EmployeeWeeklyOff::whereIn('employee_id', [$empBranch->id, $empGlobal->id])->count());
+        $this->assertEquals(['Friday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empBranch->fresh(), '2026-12-11'));
+        $this->assertEqualsCanonicalizing(['Saturday', 'Sunday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($empGlobal->fresh(), '2026-12-12'));
+    }
+
+    public function test_settings_controller_updates_and_clears_weekend_days_setting(): void
+    {
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Admin', 'is_active' => true]);
+        $admin = User::create([
+            'name' => 'Settings Admin',
+            'email' => 'settings.wo@example.test',
+            'password' => bcrypt('password'),
+            'role' => 'admin',
+        ]);
+        $admin->roles()->sync([$adminRole->id]);
+
+        $branch = Company::create(['name' => 'Settings Branch', 'weekly_off_days' => []]);
+        $emp = Employee::create(['name' => 'Settings Emp', 'gender' => 'Male', 'company_id' => $branch->id, 'employee_code' => 'SET-1']);
+
+        // Set global weekend_days via Attendance Settings endpoint
+        $this->actingAs($admin)
+            ->post(route('settings.attendance.update'), [
+                'weekend_days' => ['Friday', 'Saturday'],
+                'clock_in_grace_period' => 15,
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEqualsCanonicalizing(['Friday', 'Saturday'], $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp, '2026-12-11'));
+
+        // Explicitly clear weekend_days to empty array
+        $this->actingAs($admin)
+            ->post(route('settings.attendance.update'), [
+                'weekend_days' => [],
+                'clock_in_grace_period' => 15,
+            ])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $this->assertEquals([], $this->weeklyOffService->getWeeklyOffDaysForEmployee($emp, '2026-12-11'));
     }
 }

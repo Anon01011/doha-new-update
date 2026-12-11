@@ -245,7 +245,7 @@ class EmployeeController extends Controller
         if (!$user->isAdmin() && $assignedCompanyIds->isNotEmpty()) {
             $companiesQuery->whereIn('id', $assignedCompanyIds);
         }
-        $companies = $companiesQuery->get(['id', 'name']);
+        $companies = $companiesQuery->get(['id', 'name', 'weekly_off_days']);
 
         // Branch-scope departments
         $departmentsQuery = Department::orderBy('name');
@@ -792,7 +792,7 @@ class EmployeeController extends Controller
         if (!$user->isAdmin() && $assignedCompanyIds->isNotEmpty()) {
             $companiesQuery->whereIn('id', $assignedCompanyIds);
         }
-        $companies = $companiesQuery->get(['id', 'name']);
+        $companies = $companiesQuery->get(['id', 'name', 'weekly_off_days']);
 
         // Branch-scope departments
         $departmentsQuery = Department::orderBy('name');

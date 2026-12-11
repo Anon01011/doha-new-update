@@ -2,6 +2,7 @@ import React from 'react';
 import { useForm, Link, usePage, Head } from '@inertiajs/react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import BranchShiftTimingsCard from '@/Components/BranchShiftTimingsCard';
+import { getCompanyDefaultWeeklyOffDays } from '@/helpers/weeklyOff';
 import { 
     BuildingOfficeIcon, 
     ArrowLeftIcon, 
@@ -14,7 +15,8 @@ import {
 } from '@heroicons/react/24/outline';
 
 export default function Edit() {
-    const { company, errors, shiftConfig = {} } = usePage().props;
+    const { company, errors, shiftConfig = {}, appSettings = {} } = usePage().props;
+    const attendanceFallback = getCompanyDefaultWeeklyOffDays({ id: company.id, weekly_off_days: [] }, appSettings);
     const timings = shiftConfig.timings || {};
     const globalTimings = shiftConfig.global_timings || {};
     const { data, setData, put, processing } = useForm({
@@ -226,6 +228,19 @@ export default function Edit() {
                                                     );
                                                 })}
                                             </div>
+                                            {(!data.weekly_off_days || data.weekly_off_days.length === 0) ? (
+                                                <p className="mt-3 text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                                                    No branch-specific weekly off selected. Falling back to Attendance Weekend Settings:{' '}
+                                                    <span className="font-semibold text-indigo-700">
+                                                        {attendanceFallback.days.length > 0 ? attendanceFallback.days.join(', ') : 'None configured'}
+                                                    </span>{' '}
+                                                    ({attendanceFallback.source === 'branch_setting' ? 'Branch Attendance Settings' : 'Global Attendance Settings'}).
+                                                </p>
+                                            ) : (
+                                                <p className="mt-3 text-[11px] text-slate-500">
+                                                    Priority order: Custom Staff Weekly Off &gt; Branch Weekly Off &gt; Attendance Weekend Settings.
+                                                </p>
+                                            )}
                                             {errors.weekly_off_days && (
                                                 <p className="text-rose-500 text-[10px] mt-2 font-normal uppercase tracking-normal">
                                                     {errors.weekly_off_days}

@@ -8,48 +8,120 @@ export const WEEK_DAYS = [
     'Saturday',
 ];
 
-function normalizeDateOnly(value) {
+export function normalizeDateOnly(value) {
     if (!value) return '';
     return String(value).slice(0, 10);
 }
 
 /**
- * Resolve all active weekly off day names for an employee on a given YYYY-MM-DD date.
- * Collects every staff-wise record sharing the latest effective_date <= dateStr;
- * falls back to branch weekly_off_days when no eligible staff-wise record exists.
+ * Resolve default weekly off days for a branch (Company) using shared Attendance settings:
+ * Branch `weekly_off_days` > Branch Attendance Setting `weekend_days` > Global Attendance Setting `weekend_days`.
  */
-export function getEmployeeWeeklyOffDays(employee, dateStr) {
-    if (!employee) return [];
+export function getCompanyDefaultWeeklyOffDays(company, appSettings = {}) {
+    if (company && Array.isArray(company.weekly_off_days) && company.weekly_off_days.length > 0) {
+        return {
+            days: Array.from(new Set(company.weekly_off_days.filter(Boolean))),
+            source: 'branch',
+        };
+    }
+
+    const companyId = company?.id ? String(company.id) : null;
+    const branchMap = appSettings?.branch_weekend_days || {};
+    if (companyId && Object.prototype.hasOwnProperty.call(branchMap, companyId)) {
+        const branchSettingDays = Array.isArray(branchMap[companyId]) ? branchMap[companyId] : [];
+        return {
+            days: Array.from(new Set(branchSettingDays.filter(Boolean))),
+            source: 'branch_setting',
+        };
+    }
+
+    const globalDays = appSettings?.global_weekend_days ?? appSettings?.weekend_days ?? [];
+    if (Array.isArray(globalDays) && globalDays.length > 0) {
+        return {
+            days: Array.from(new Set(globalDays.filter(Boolean))),
+            source: 'global_setting',
+        };
+    }
+
+    return { days: [], source: 'none' };
+}
+
+/**
+ * Resolve active weekly off metadata for an employee on a given YYYY-MM-DD date.
+ * Priority:
+ *   1. Staff-wise rows sharing latest effective_date <= dateStr
+ *   2. Branch `weekly_off_days`
+ *   3. Branch Attendance Setting `weekend_days`
+ *   4. Global Attendance Setting `weekend_days`
+ */
+export function getEmployeeWeeklyOffInfo(employee, dateStr, appSettings = {}) {
     const targetDate = normalizeDateOnly(dateStr) || new Date().toLocaleDateString('en-CA');
+    if (!employee) {
+        return { days: [], source: 'none', effectiveDate: null, upcomingOverrides: [] };
+    }
 
     const staffOffs = employee.weekly_offs || employee.weeklyOffs || [];
-    if (Array.isArray(staffOffs) && staffOffs.length > 0) {
-        const eligible = staffOffs
+    const normalizedStaff = Array.isArray(staffOffs)
+        ? staffOffs
             .map((w) => ({
                 day: w.weekly_off_day,
                 effectiveDate: normalizeDateOnly(w.effective_date),
             }))
-            .filter((w) => w.effectiveDate && w.effectiveDate <= targetDate && w.day);
+            .filter((w) => w.effectiveDate && w.day)
+        : [];
 
+    const upcomingOverrides = [];
+    if (normalizedStaff.length > 0) {
+        const future = normalizedStaff.filter((w) => w.effectiveDate > targetDate);
+        if (future.length > 0) {
+            const grouped = future.reduce((acc, item) => {
+                if (!acc[item.effectiveDate]) acc[item.effectiveDate] = [];
+                if (!acc[item.effectiveDate].includes(item.day)) acc[item.effectiveDate].push(item.day);
+                return acc;
+            }, {});
+            Object.keys(grouped)
+                .sort()
+                .forEach((d) => upcomingOverrides.push({ effectiveDate: d, days: grouped[d] }));
+        }
+
+        const eligible = normalizedStaff.filter((w) => w.effectiveDate <= targetDate);
         if (eligible.length > 0) {
             const latestDate = eligible.reduce(
                 (max, item) => (item.effectiveDate > max ? item.effectiveDate : max),
                 eligible[0].effectiveDate,
             );
-            return Array.from(
+            const activeDays = Array.from(
                 new Set(eligible.filter((item) => item.effectiveDate === latestDate).map((item) => item.day)),
             );
+            return {
+                days: activeDays,
+                source: 'staff',
+                effectiveDate: latestDate,
+                upcomingOverrides,
+            };
         }
     }
 
-    const branchOffs = employee.company?.weekly_off_days;
-    return Array.isArray(branchOffs) ? branchOffs : [];
+    const fallback = getCompanyDefaultWeeklyOffDays(employee.company, appSettings);
+    return {
+        days: fallback.days,
+        source: fallback.source,
+        effectiveDate: null,
+        upcomingOverrides,
+    };
 }
 
 /**
- * Determine whether a specific date is a weekly off for an employee (supports multi-day offs).
+ * Resolve all active weekly off day names for an employee on a given YYYY-MM-DD date.
  */
-export function isEmployeeWeeklyOff(employee, dateStr, dayNameOverride = null) {
+export function getEmployeeWeeklyOffDays(employee, dateStr, appSettings = {}) {
+    return getEmployeeWeeklyOffInfo(employee, dateStr, appSettings).days;
+}
+
+/**
+ * Determine whether a specific date is a weekly off for an employee (supports 4-tier hierarchy + multi-day offs).
+ */
+export function isEmployeeWeeklyOff(employee, dateStr, dayNameOverride = null, appSettings = {}) {
     if (!employee || !dateStr) return false;
 
     let dayName = dayNameOverride;
@@ -59,5 +131,5 @@ export function isEmployeeWeeklyOff(employee, dateStr, dayNameOverride = null) {
         dayName = parsed.toLocaleDateString('en-US', { weekday: 'long' });
     }
 
-    return getEmployeeWeeklyOffDays(employee, dateStr).includes(dayName);
+    return getEmployeeWeeklyOffDays(employee, dateStr, appSettings).includes(dayName);
 }

@@ -615,6 +615,7 @@ class SettingsController extends Controller
             'overtime_calculation_method'   => 'nullable|in:hourly,daily,weekly',
             'overtime_approval_required'    => 'nullable|boolean',
             'weekend_days'                  => 'nullable|array',
+            'weekend_days.*'                => 'string|in:Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday',
             'company_opening_time'          => 'nullable|string',
             'company_closing_time'          => 'nullable|string',
             'standard_working_hours'        => 'nullable|numeric|min:1|max:24',
@@ -650,6 +651,11 @@ class SettingsController extends Controller
 
         foreach ($validated as $key => $value) {
             if (in_array($key, ['company_id', 'use_custom_shifts', 'reset_branch_shifts'], true) || in_array($key, $shiftKeys, true)) {
+                continue;
+            }
+            if ($key === 'weekend_days') {
+                $value = array_values(array_unique(is_array($value) ? $value : []));
+                Setting::set($key, $value, 'attendance', 'json', $companyId);
                 continue;
             }
             Setting::set($key, $value, 'attendance', $this->getSettingType($value), $companyId);

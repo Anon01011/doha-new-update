@@ -1,7 +1,8 @@
 import React from 'react';
-import { useForm, Link, Head } from '@inertiajs/react';
+import { useForm, Link, Head, usePage } from '@inertiajs/react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import BranchShiftTimingsCard from '@/Components/BranchShiftTimingsCard';
+import { getCompanyDefaultWeeklyOffDays } from '@/helpers/weeklyOff';
 import {
     BuildingOfficeIcon,
     ArrowLeftIcon,
@@ -68,6 +69,8 @@ function IconInput({ icon: Icon, accent = 'primary', error, children, ...inputPr
 }
 
 export default function Create({ shiftConfig = {} }) {
+    const { appSettings } = usePage().props;
+    const attendanceFallback = getCompanyDefaultWeeklyOffDays(null, appSettings);
     const globalTimings = shiftConfig.global_timings || shiftConfig.timings || {};
     const { data, setData, post, processing, errors } = useForm({
         name: '',
@@ -275,9 +278,16 @@ export default function Create({ shiftConfig = {} }) {
                                         );
                                     })}
                                 </div>
-                                {offDays.length > 0 && (
+                                {offDays.length > 0 ? (
                                     <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                                        <strong>{offDays.length}</strong> day{offDays.length > 1 ? 's' : ''} off — {offDays.join(', ')}
+                                        <strong>{offDays.length}</strong> day{offDays.length > 1 ? 's' : ''} off — {offDays.join(', ')} (Staff-specific weekly offs override branch settings).
+                                    </p>
+                                ) : (
+                                    <p className="text-[10px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                                        If left blank, staff in this branch fall back to Attendance Weekend Settings:{' '}
+                                        <span className="font-semibold text-indigo-700">
+                                            {attendanceFallback.days.length > 0 ? attendanceFallback.days.join(', ') : 'None configured'}
+                                        </span>.
                                     </p>
                                 )}
                                 {errors.weekly_off_days && (

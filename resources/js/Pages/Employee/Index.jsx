@@ -9,13 +9,14 @@ import axios from 'axios';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import SearchableSelect from '@/Components/SearchableSelect';
 import MultiCheckboxSelect from '@/Components/MultiCheckboxSelect';
-import { FiSearch, FiUsers, FiCheckCircle, FiClock, FiGrid, FiUserPlus, FiSend, FiList, FiPlus, FiEye, FiEdit2, FiTrash2, FiAlertCircle, FiDownload, FiUpload, FiFileText, FiX, FiCalendar } from 'react-icons/fi';
+import { FiSearch, FiUsers, FiCheckCircle, FiClock, FiGrid, FiUserPlus, FiSend, FiList, FiPlus, FiEye, FiEdit2, FiTrash2, FiAlertCircle, FiAlertTriangle, FiDownload, FiUpload, FiFileText, FiX, FiCalendar } from 'react-icons/fi';
 import { formatDate } from '@/helpers/dateHelpers';
-import { WEEK_DAYS, getEmployeeWeeklyOffDays } from '@/helpers/weeklyOff';
+import { WEEK_DAYS, getEmployeeWeeklyOffInfo, normalizeDateOnly } from '@/helpers/weeklyOff';
 
 export default function Index({ employees, status, filter: initialFilter = '', search: initialSearch = '', stats = {}, companies = [] }) {
     const page = usePage();
     const auth = page.props?.auth;
+    const appSettings = page.props?.appSettings;
     const pageUrl = page.url;
     const user = auth?.user || {};
     const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
@@ -44,6 +45,11 @@ export default function Index({ employees, status, filter: initialFilter = '', s
     const [weeklyOffMode, setWeeklyOffMode] = useState('upsert_date');
     const [processingWeeklyOff, setProcessingWeeklyOff] = useState(false);
     const [weeklyOffErrors, setWeeklyOffErrors] = useState({});
+    const [weeklyOffOverrideModal, setWeeklyOffOverrideModal] = useState({
+        open: false,
+        pendingMode: 'upsert_date',
+        conflicts: [],
+    });
 
     // Import State
     const [showImportModal, setShowImportModal] = useState(false);
@@ -203,13 +209,50 @@ export default function Index({ employees, status, filter: initialFilter = '', s
         });
     };
 
+    const selectedConflictAnalysis = useMemo(() => {
+        const list = employees.data || [];
+        return selectedEmployees
+            .map((id) => list.find((e) => e.id === id))
+            .filter(Boolean)
+            .map((emp) => {
+                const rawRows = emp.weekly_offs || emp.weeklyOffs || [];
+                const byDate = {};
+                rawRows.forEach((row) => {
+                    const effDate = normalizeDateOnly(row.effective_date) || 'Existing';
+                    if (!byDate[effDate]) byDate[effDate] = [];
+                    if (row.weekly_off_day && !byDate[effDate].includes(row.weekly_off_day)) {
+                        byDate[effDate].push(row.weekly_off_day);
+                    }
+                });
+                const dateGroups = Object.keys(byDate)
+                    .sort()
+                    .reverse()
+                    .map((date) => ({
+                        effective_date: date,
+                        days: byDate[date],
+                        isNewerThanChosen: Boolean(weeklyOffEffectiveDate && date !== 'Existing' && date > weeklyOffEffectiveDate),
+                        isSameAsChosen: Boolean(weeklyOffEffectiveDate && date === weeklyOffEffectiveDate),
+                    }));
+
+                return {
+                    id: emp.id,
+                    name: emp.name,
+                    employee_code: emp.employee_code,
+                    hasStaffOverrides: rawRows.length > 0,
+                    hasNewerThanChosen: dateGroups.some((g) => g.isNewerThanChosen),
+                    dateGroups,
+                };
+            });
+    }, [selectedEmployees, employees.data, weeklyOffEffectiveDate]);
+
     const openWeeklyOffModal = () => {
         setWeeklyOffErrors({});
+        setWeeklyOffOverrideModal({ open: false, pendingMode: 'upsert_date', conflicts: [] });
         const todayStr = new Date().toLocaleDateString('en-CA');
         const firstEmp = employees.data?.find((e) => selectedEmployees.includes(e.id));
-        const currentDays = firstEmp ? getEmployeeWeeklyOffDays(firstEmp, todayStr) : [];
-        if (currentDays.length > 0) {
-            setWeeklyOffDays(currentDays);
+        const info = firstEmp ? getEmployeeWeeklyOffInfo(firstEmp, todayStr, appSettings) : { days: [] };
+        if (info.days.length > 0) {
+            setWeeklyOffDays(info.days);
         } else {
             setWeeklyOffDays(['Friday']);
         }
@@ -223,19 +266,28 @@ export default function Index({ employees, status, filter: initialFilter = '', s
         );
     };
 
-    const handleBulkWeeklyOff = () => {
-        if (selectedEmployees.length === 0 || weeklyOffDays.length === 0 || !weeklyOffEffectiveDate) return;
+    const executeBulkWeeklyOff = (modeToUse) => {
+        if (selectedEmployees.length === 0) return;
+        if (modeToUse !== 'clear_to_default' && (weeklyOffDays.length === 0 || !weeklyOffEffectiveDate)) return;
+
+        const payload = modeToUse === 'clear_to_default'
+            ? {
+                employee_ids: selectedEmployees,
+                mode: 'clear_to_default',
+            }
+            : {
+                employee_ids: selectedEmployees,
+                weekly_off_days: weeklyOffDays,
+                effective_date: weeklyOffEffectiveDate,
+                mode: modeToUse,
+            };
 
         setProcessingWeeklyOff(true);
         setWeeklyOffErrors({});
-        router.post(route('employees.bulk-weekly-off'), {
-            employee_ids: selectedEmployees,
-            weekly_off_days: weeklyOffDays,
-            effective_date: weeklyOffEffectiveDate,
-            mode: weeklyOffMode,
-        }, {
+        router.post(route('employees.bulk-weekly-off'), payload, {
             preserveScroll: true,
             onSuccess: () => {
+                setWeeklyOffOverrideModal({ open: false, pendingMode: 'upsert_date', conflicts: [] });
                 setShowWeeklyOffModal(false);
                 setIsSelectionMode(false);
                 setBulkModeType('');
@@ -243,12 +295,30 @@ export default function Index({ employees, status, filter: initialFilter = '', s
                 setWeeklyOffErrors({});
             },
             onError: (errs) => {
+                setWeeklyOffOverrideModal({ open: false, pendingMode: 'upsert_date', conflicts: [] });
                 setWeeklyOffErrors(errs || {});
             },
             onFinish: () => {
                 setProcessingWeeklyOff(false);
             },
         });
+    };
+
+    const handleBulkWeeklyOff = () => {
+        if (selectedEmployees.length === 0) return;
+        if (weeklyOffMode !== 'clear_to_default' && (weeklyOffDays.length === 0 || !weeklyOffEffectiveDate)) return;
+
+        const conflicts = selectedConflictAnalysis.filter((item) => item.hasStaffOverrides);
+        if (conflicts.length > 0 || weeklyOffMode === 'replace_all' || weeklyOffMode === 'clear_to_default') {
+            setWeeklyOffOverrideModal({
+                open: true,
+                pendingMode: weeklyOffMode,
+                conflicts,
+            });
+            return;
+        }
+
+        executeBulkWeeklyOff(weeklyOffMode);
     };
 
     // Calculate derived state for modal
@@ -709,13 +779,36 @@ export default function Index({ employees, status, filter: initialFilter = '', s
                                                 <span className="text-slate-900 font-semibold truncate max-w-24">{employee.department?.name || 'N/A'}</span>
                                             </div>
                                             {(() => {
-                                                const activeOffs = getEmployeeWeeklyOffDays(employee, new Date().toLocaleDateString('en-CA'));
-                                                if (activeOffs.length === 0) return null;
+                                                const todayStr = new Date().toLocaleDateString('en-CA');
+                                                const info = getEmployeeWeeklyOffInfo(employee, todayStr, appSettings);
+                                                const upcomingList = info.upcomingOverrides || [];
+                                                if (info.days.length === 0 && upcomingList.length === 0) return null;
+                                                const sourceShort = info.source === 'staff'
+                                                    ? 'Staff'
+                                                    : info.source === 'branch'
+                                                        ? 'Branch'
+                                                        : 'Setting';
+                                                const sourceFull = info.source === 'staff'
+                                                    ? 'Custom Staff Weekly Off'
+                                                    : info.source === 'branch'
+                                                        ? 'Branch Weekly Off'
+                                                        : info.source === 'branch_setting'
+                                                            ? 'Branch Attendance Settings'
+                                                            : 'Global Attendance Settings';
+                                                const daysLabel = info.days.length > 0
+                                                    ? info.days.map(d => d.slice(0, 3)).join(', ')
+                                                    : 'None active';
+                                                const upcomingHint = upcomingList.length > 0
+                                                    ? ` | Next (${upcomingList[0].effectiveDate}): ${upcomingList[0].days.map(d => d.slice(0, 3)).join(', ')}`
+                                                    : '';
                                                 return (
-                                                    <div className="flex items-center justify-between text-xs">
+                                                    <div className="flex items-center justify-between text-xs gap-2">
                                                         <span className="text-slate-500 font-normal">Weekly Off:</span>
-                                                        <span className="text-indigo-700 font-semibold truncate max-w-[125px]" title={activeOffs.join(', ')}>
-                                                            {activeOffs.map(d => d.slice(0, 3)).join(', ')}
+                                                        <span
+                                                            className="text-indigo-700 font-semibold truncate max-w-[145px]"
+                                                            title={`${info.days.join(', ') || 'None'} (${sourceFull})${upcomingHint}`}
+                                                        >
+                                                            {daysLabel} <span className="text-[10px] font-medium text-slate-400">({sourceShort})</span>
                                                         </span>
                                                     </div>
                                                 );
@@ -906,107 +999,151 @@ export default function Index({ employees, status, filter: initialFilter = '', s
                     )}
 
                     <div className="space-y-4">
-                        <div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide">
-                                    Weekly Off Day(s) * <span className="text-indigo-600 normal-case font-medium">({weeklyOffDays.length} selected)</span>
-                                </label>
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                    <button
-                                        type="button"
-                                        onClick={() => setWeeklyOffDays(['Friday', 'Saturday'])}
-                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
-                                    >
-                                        Fri + Sat
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setWeeklyOffDays(['Saturday', 'Sunday'])}
-                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
-                                    >
-                                        Sat + Sun
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setWeeklyOffDays(['Friday'])}
-                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
-                                    >
-                                        Friday
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setWeeklyOffDays(['Sunday'])}
-                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
-                                    >
-                                        Sunday
-                                    </button>
-                                    {weeklyOffDays.length > 0 && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setWeeklyOffDays([])}
-                                            className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 font-medium transition-colors"
-                                        >
-                                            Clear
-                                        </button>
+                        {selectedConflictAnalysis.some((item) => item.hasStaffOverrides) && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2.5">
+                                <FiAlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                                <div className="space-y-0.5">
+                                    <div className="font-semibold">
+                                        {selectedConflictAnalysis.filter((item) => item.hasStaffOverrides).length} of {selectedEmployees.length} selected employee(s) already have custom staff weekly off override(s).
+                                    </div>
+                                    {weeklyOffMode !== 'clear_to_default' && selectedConflictAnalysis.some((item) => item.hasNewerThanChosen) && (
+                                        <p className="text-[11px] text-amber-800">
+                                            Notice: One or more staff have a newer effective date after <span className="font-semibold">{weeklyOffEffectiveDate}</span>. Adding for this date alone will not replace newer dates unless you choose Replace All.
+                                        </p>
                                     )}
                                 </div>
                             </div>
-                            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
-                                {WEEK_DAYS.map((day) => {
-                                    const active = weeklyOffDays.includes(day);
-                                    return (
-                                        <button
-                                            key={day}
-                                            type="button"
-                                            aria-pressed={active}
-                                            onClick={() => toggleWeeklyOffDay(day)}
-                                            className={`py-2 px-1 rounded-lg text-xs font-medium border transition-all ${active
-                                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-indigo-300'
-                                                }`}
-                                        >
-                                            {day.slice(0, 3)}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            {weeklyOffDays.length > 0 && (
-                                <p className="mt-1.5 text-[11px] text-indigo-700 font-medium">
-                                    Selected: {WEEK_DAYS.filter((d) => weeklyOffDays.includes(d)).join(', ')}
-                                </p>
-                            )}
-                        </div>
+                        )}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div>
-                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
-                                    Effective From *
-                                </label>
-                                <input
-                                    type="date"
-                                    value={weeklyOffEffectiveDate}
-                                    onChange={(e) => setWeeklyOffEffectiveDate(e.target.value)}
-                                    className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
-                                    required
-                                />
+                        {weeklyOffMode !== 'clear_to_default' ? (
+                            <>
+                                <div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                        <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                                            Weekly Off Day(s) * <span className="text-indigo-600 normal-case font-medium">({weeklyOffDays.length} selected)</span>
+                                        </label>
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <button
+                                                type="button"
+                                                onClick={() => setWeeklyOffDays(['Friday', 'Saturday'])}
+                                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                            >
+                                                Fri + Sat
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setWeeklyOffDays(['Saturday', 'Sunday'])}
+                                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                            >
+                                                Sat + Sun
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setWeeklyOffDays(['Friday'])}
+                                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                            >
+                                                Friday
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setWeeklyOffDays(['Sunday'])}
+                                                className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 font-medium transition-colors"
+                                            >
+                                                Sunday
+                                            </button>
+                                            {weeklyOffDays.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setWeeklyOffDays([])}
+                                                    className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 font-medium transition-colors"
+                                                >
+                                                    Clear
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                                        {WEEK_DAYS.map((day) => {
+                                            const active = weeklyOffDays.includes(day);
+                                            return (
+                                                <button
+                                                    key={day}
+                                                    type="button"
+                                                    aria-pressed={active}
+                                                    onClick={() => toggleWeeklyOffDay(day)}
+                                                    className={`py-2 px-1 rounded-lg text-xs font-medium border transition-all ${active
+                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-indigo-300'
+                                                        }`}
+                                                >
+                                                    {day.slice(0, 3)}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    {weeklyOffDays.length > 0 && (
+                                        <p className="mt-1.5 text-[11px] text-indigo-700 font-medium">
+                                            Selected: {WEEK_DAYS.filter((d) => weeklyOffDays.includes(d)).join(', ')}
+                                        </p>
+                                    )}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                                            Effective From *
+                                        </label>
+                                        <input
+                                            type="date"
+                                            value={weeklyOffEffectiveDate}
+                                            onChange={(e) => setWeeklyOffEffectiveDate(e.target.value)}
+                                            className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                            required
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                                            Conflict / History Mode
+                                        </label>
+                                        <select
+                                            value={weeklyOffMode}
+                                            onChange={(e) => setWeeklyOffMode(e.target.value)}
+                                            className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                        >
+                                            <option value="upsert_date">Add / Update for Effective Date</option>
+                                            <option value="replace_all">Replace All Previous Overrides</option>
+                                            <option value="clear_to_default">Clear Staff Overrides (Use Branch / Global Default)</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                                        Conflict / History Mode
+                                    </label>
+                                    <select
+                                        value={weeklyOffMode}
+                                        onChange={(e) => setWeeklyOffMode(e.target.value)}
+                                        className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                                    >
+                                        <option value="upsert_date">Add / Update for Effective Date</option>
+                                        <option value="replace_all">Replace All Previous Overrides</option>
+                                        <option value="clear_to_default">Clear Staff Overrides (Use Branch / Global Default)</option>
+                                    </select>
+                                </div>
+                                <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3.5 py-3 text-xs text-rose-900">
+                                    <p className="font-semibold mb-1">Revert to Branch / Attendance Setting Default</p>
+                                    <p className="text-[11px] text-rose-800">
+                                        All custom staff-wise weekly off rows for the selected employee(s) will be deleted. Their weekly offs will automatically inherit their primary Branch Weekly Off configuration, or the Global / Branch Attendance Settings weekend days if none is set on the branch.
+                                    </p>
+                                </div>
                             </div>
-                            <div>
-                                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
-                                    Conflict / History Mode
-                                </label>
-                                <select
-                                    value={weeklyOffMode}
-                                    onChange={(e) => setWeeklyOffMode(e.target.value)}
-                                    className="w-full rounded-lg border-slate-200 text-sm focus:border-indigo-500 focus:ring-indigo-500"
-                                >
-                                    <option value="upsert_date">Add / Update for Effective Date</option>
-                                    <option value="replace_all">Replace All Previous Overrides</option>
-                                </select>
-                            </div>
-                        </div>
+                        )}
 
                         <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
-                            Staff-wise weekly offs override branch defaults starting on the selected effective date (preserving historical attendance & payroll calculations before that date unless replaced).
+                            Priority order: Custom Staff Weekly Off &gt; Branch Weekly Off &gt; Branch Attendance Weekend Settings &gt; Global Attendance Weekend Settings.
                         </p>
                     </div>
 
@@ -1022,12 +1159,160 @@ export default function Index({ employees, status, filter: initialFilter = '', s
                         <button
                             type="button"
                             onClick={handleBulkWeeklyOff}
-                            disabled={processingWeeklyOff || weeklyOffDays.length === 0 || !weeklyOffEffectiveDate || selectedEmployees.length === 0}
-                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-sm text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                            disabled={
+                                processingWeeklyOff
+                                || selectedEmployees.length === 0
+                                || (weeklyOffMode !== 'clear_to_default' && (weeklyOffDays.length === 0 || !weeklyOffEffectiveDate))
+                            }
+                            className={`px-4 py-2 text-white rounded-lg shadow-sm text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 ${
+                                weeklyOffMode === 'clear_to_default'
+                                    ? 'bg-rose-600 hover:bg-rose-700'
+                                    : 'bg-indigo-600 hover:bg-indigo-700'
+                            }`}
                         >
                             <FiCalendar className="w-4 h-4" />
-                            <span>{processingWeeklyOff ? 'Applying...' : 'Apply Weekly Off'}</span>
+                            <span>
+                                {processingWeeklyOff
+                                    ? 'Applying...'
+                                    : weeklyOffMode === 'clear_to_default'
+                                        ? 'Revert to Default'
+                                        : 'Apply Weekly Off'}
+                            </span>
                         </button>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Bulk Weekly Off Override Confirmation Modal */}
+            <Modal
+                show={weeklyOffOverrideModal.open}
+                onClose={() => !processingWeeklyOff && setWeeklyOffOverrideModal((prev) => ({ ...prev, open: false }))}
+            >
+                <div className="p-6">
+                    <div className="flex items-start gap-3 border-b border-slate-100 pb-4 mb-4">
+                        <div className={`p-2.5 rounded-xl shrink-0 ${
+                            weeklyOffOverrideModal.pendingMode === 'clear_to_default'
+                                ? 'bg-rose-50 text-rose-600'
+                                : 'bg-amber-50 text-amber-600'
+                        }`}>
+                            <FiAlertTriangle className="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h3 className="text-lg font-medium text-slate-900">
+                                {weeklyOffOverrideModal.pendingMode === 'clear_to_default'
+                                    ? 'Confirm Revert to Branch / Global Default'
+                                    : 'Confirm Weekly Off Override'}
+                            </h3>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                                {weeklyOffOverrideModal.pendingMode === 'clear_to_default'
+                                    ? `You are about to remove custom staff weekly off schedules for ${selectedEmployees.length} employee(s).`
+                                    : `${weeklyOffOverrideModal.conflicts.length} of ${selectedEmployees.length} selected employee(s) already have custom weekly off override(s).`}
+                            </p>
+                        </div>
+                    </div>
+
+                    {weeklyOffOverrideModal.conflicts.length > 0 && (
+                        <div className="mb-4 max-h-56 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 bg-slate-50/50">
+                            {weeklyOffOverrideModal.conflicts.map((item) => (
+                                <div key={item.id} className="px-3.5 py-2.5 text-xs flex flex-col gap-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-slate-800">
+                                            {item.name} {item.employee_code ? `(${item.employee_code})` : ''}
+                                        </span>
+                                        {item.hasNewerThanChosen && weeklyOffOverrideModal.pendingMode === 'upsert_date' && (
+                                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                                                Has newer date &gt; {weeklyOffEffectiveDate}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {item.dateGroups.map((group) => (
+                                            <span
+                                                key={group.effective_date}
+                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border ${
+                                                    group.isNewerThanChosen
+                                                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                                        : group.isSameAsChosen
+                                                            ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                                            : 'bg-white border-slate-200 text-slate-600'
+                                                }`}
+                                            >
+                                                <span className="font-medium">{group.effective_date}:</span>
+                                                <span>{group.days.map((d) => d.slice(0, 3)).join(', ')}</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    <div className="rounded-lg bg-amber-50/70 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 mb-5 space-y-1">
+                        {weeklyOffOverrideModal.pendingMode === 'clear_to_default' ? (
+                            <p>
+                                Proceeding will delete all custom staff weekly off schedules for the selected employee(s) so they use their Branch or Attendance Settings default.
+                            </p>
+                        ) : weeklyOffOverrideModal.pendingMode === 'replace_all' ? (
+                            <p>
+                                <span className="font-semibold">Replace All Previous Overrides</span> will delete every prior custom weekly off entry for all {selectedEmployees.length} employee(s) and set{' '}
+                                <span className="font-semibold">{WEEK_DAYS.filter((d) => weeklyOffDays.includes(d)).join(', ')}</span> effective <span className="font-semibold">{weeklyOffEffectiveDate}</span>.
+                            </p>
+                        ) : (
+                            <>
+                                <p>
+                                    <span className="font-semibold">Update Chosen Date Only</span> replaces any existing entries on <span className="font-semibold">{weeklyOffEffectiveDate}</span> and keeps earlier/later history intact.
+                                </p>
+                                {weeklyOffOverrideModal.conflicts.some((c) => c.hasNewerThanChosen) && (
+                                    <p className="text-amber-800 font-medium">
+                                        Warning: Because some selected staff have entries after {weeklyOffEffectiveDate}, today&apos;s active weekly off will still use their newest date unless you click &quot;Override &amp; Replace All&quot;.
+                                    </p>
+                                )}
+                            </>
+                        )}
+                    </div>
+
+                    <div className="flex flex-wrap justify-end gap-2.5">
+                        <button
+                            type="button"
+                            onClick={() => setWeeklyOffOverrideModal((prev) => ({ ...prev, open: false }))}
+                            disabled={processingWeeklyOff}
+                            className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 text-sm font-medium"
+                        >
+                            Cancel
+                        </button>
+                        {weeklyOffOverrideModal.pendingMode === 'upsert_date' && (
+                            <button
+                                type="button"
+                                onClick={() => executeBulkWeeklyOff('upsert_date')}
+                                disabled={processingWeeklyOff}
+                                className="px-4 py-2 bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 rounded-lg text-sm font-medium disabled:opacity-50"
+                            >
+                                {processingWeeklyOff ? 'Updating...' : 'Update Chosen Date Only'}
+                            </button>
+                        )}
+                        {weeklyOffOverrideModal.pendingMode === 'clear_to_default' ? (
+                            <button
+                                type="button"
+                                onClick={() => executeBulkWeeklyOff('clear_to_default')}
+                                disabled={processingWeeklyOff}
+                                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg shadow-sm text-sm font-medium disabled:opacity-50"
+                            >
+                                {processingWeeklyOff ? 'Reverting...' : 'Confirm Revert to Default'}
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() => executeBulkWeeklyOff('replace_all')}
+                                disabled={processingWeeklyOff}
+                                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg shadow-sm text-sm font-medium disabled:opacity-50"
+                            >
+                                {processingWeeklyOff
+                                    ? 'Replacing...'
+                                    : weeklyOffOverrideModal.pendingMode === 'upsert_date'
+                                        ? 'Override & Replace All'
+                                        : 'Confirm Replace All'}
+                            </button>
+                        )}
                     </div>
                 </div>
             </Modal>

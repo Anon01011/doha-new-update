@@ -12,6 +12,7 @@ import { resolveCurrency, resolveCountry } from '@/helpers/currency';
 import { employeeRouteKey, employeeRoute } from '@/helpers/employee-routes';
 import { buildReportingOptions, flattenReportingOptions } from '@/helpers/reportingOptions';
 import EmployeeSalaryStructureCard from '@/Components/EmployeeSalaryStructureCard';
+import EmployeeWeeklyOffEditor from '@/Components/EmployeeWeeklyOffEditor';
 import {
     FiUser, FiCreditCard, FiMapPin, FiBriefcase, FiClock, FiDollarSign,
     FiFileText, FiPlus, FiTrash2, FiArrowRight, FiArrowLeft, FiEye,
@@ -93,6 +94,20 @@ export default function EditEmployee(props) {
         aadhar_file: 'documents',
         aadhar_number: 'documents',
         pan_file: 'documents',
+        contract_duration: 'schedule',
+        contract_issue_date: 'schedule',
+        contract_expiry_date: 'schedule',
+        probation_start_date: 'schedule',
+        probation_end_date: 'schedule',
+        probation_status: 'schedule',
+        confirmation_date: 'schedule',
+        internship_start_date: 'schedule',
+        internship_end_date: 'schedule',
+        internship_status: 'schedule',
+        manual_status: 'schedule',
+        leave_status: 'schedule',
+        exit_status: 'schedule',
+        weekly_offs: 'schedule',
         password: 'security',
         password_confirmation: 'security',
     };
@@ -385,27 +400,10 @@ export default function EditEmployee(props) {
 
     const closeModal = () => setConfirmingAction(prev => ({ ...prev, show: false }));
 
-    const [newWeeklyOff, setNewWeeklyOff] = useState({
-        weekly_off_day: 'Friday',
-        effective_date: new Date().toISOString().split('T')[0]
-    });
-
-    const addWeeklyOff = () => {
-        if (!newWeeklyOff.weekly_off_day || !newWeeklyOff.effective_date) return;
-        const duplicate = data.weekly_offs.some(
-            off => off.weekly_off_day === newWeeklyOff.weekly_off_day &&
-                off.effective_date === newWeeklyOff.effective_date
-        );
-        if (duplicate) return;
-        setData('weekly_offs', [
-            ...data.weekly_offs,
-            { ...newWeeklyOff }
-        ]);
-    };
-
-    const removeWeeklyOff = (index) => {
-        setData('weekly_offs', data.weekly_offs.filter((_, i) => i !== index));
-    };
+    const selectedPrimaryCompany = useMemo(() => {
+        const targetId = data.company_id || data.company_ids?.[0];
+        return companies.find((c) => String(c.id) === String(targetId)) || employee.company || null;
+    }, [companies, data.company_id, data.company_ids, employee.company]);
 
     const handleFileDropChange = (field, e) => {
         const file = e.target.files[0];
@@ -540,6 +538,18 @@ export default function EditEmployee(props) {
         return { basic, allowances, deductions, gross, net };
     }, [data.basic_salary, data.salary_structures]);
 
+    const hasScheduleErrors = useMemo(() => {
+        const keys = Object.keys(errors || {});
+        return keys.some((k) =>
+            k === 'weekly_offs'
+            || k.startsWith('weekly_offs.')
+            || k.startsWith('contract_')
+            || k.startsWith('probation_')
+            || k.startsWith('internship_')
+            || ['manual_status', 'leave_status', 'exit_status', 'confirmation_date'].includes(k)
+        );
+    }, [errors]);
+
     const handleSubmit = (e) => {
         e.preventDefault();
 
@@ -554,6 +564,15 @@ export default function EditEmployee(props) {
                     setActiveTab('work');
                 } else if (errorKeys.some(k => ['basic_salary', 'payment_type', 'bank_name', 'bank_account_number', 'upi_id', 'iban'].includes(k))) {
                     setActiveTab('salary');
+                } else if (errorKeys.some(k =>
+                    k === 'weekly_offs'
+                    || k.startsWith('weekly_offs.')
+                    || k.startsWith('contract_')
+                    || k.startsWith('probation_')
+                    || k.startsWith('internship_')
+                    || ['manual_status', 'leave_status', 'exit_status', 'confirmation_date'].includes(k)
+                )) {
+                    setActiveTab('schedule');
                 } else if (errorKeys.some(k => ['password', 'password_confirmation'].includes(k))) {
                     setActiveTab('security');
                 } else {
@@ -573,7 +592,7 @@ export default function EditEmployee(props) {
             badge: (errors.basic_salary || errors.payment_type) ? 'error' : (!can_edit_salary ? 'locked' : null)
         }] : []),
         { id: 'documents', label: 'Documents', icon: FiFileText, badge: null },
-        { id: 'schedule', label: 'Schedule & Contract', icon: FiClock, badge: null },
+        { id: 'schedule', label: 'Schedule & Contract', icon: FiClock, badge: hasScheduleErrors ? 'error' : null },
         { id: 'security', label: 'Portal Access & Login', icon: FiLock, badge: (errors.password) ? 'error' : null },
     ];
 
@@ -1710,92 +1729,13 @@ export default function EditEmployee(props) {
                                 </div>
 
                                 {/* Weekly Offs Scheduler */}
-                                <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200/80 shadow-sm">
-                                    <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-100">
-                                        <div className="flex items-center gap-3">
-                                            <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
-                                                <FiCalendar className="w-5 h-5" />
-                                            </div>
-                                            <div>
-                                                <h3 className="text-base font-bold text-slate-900">Custom Staff Weekly Offs</h3>
-                                                <p className="text-xs text-slate-500">Overrides branch weekly offs for this individual employee</p>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200/80 mb-6">
-                                        <div className="flex-1 min-w-[160px]">
-                                            <label className="text-[11px] font-semibold text-slate-600 uppercase">Day of Week</label>
-                                            <select
-                                                className="w-full mt-1 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium"
-                                                value={newWeeklyOff.weekly_off_day}
-                                                onChange={e => setNewWeeklyOff(prev => ({ ...prev, weekly_off_day: e.target.value }))}
-                                            >
-                                                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(d => (
-                                                    <option key={d} value={d}>{d}</option>
-                                                ))}
-                                            </select>
-                                        </div>
-
-                                        <div className="flex-1 min-w-[160px]">
-                                            <label className="text-[11px] font-semibold text-slate-600 uppercase">Effective Date</label>
-                                            <input
-                                                type="date"
-                                                className="w-full mt-1 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium"
-                                                value={newWeeklyOff.effective_date}
-                                                onChange={e => setNewWeeklyOff(prev => ({ ...prev, effective_date: e.target.value }))}
-                                            />
-                                        </div>
-
-                                        <div className="self-end mt-2 sm:mt-0">
-                                            <button
-                                                type="button"
-                                                onClick={addWeeklyOff}
-                                                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition-all shadow-sm"
-                                            >
-                                                <FiPlus className="w-3.5 h-3.5" />
-                                                <span>Add Off Day</span>
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {data.weekly_offs.length > 0 ? (
-                                        <div className="overflow-hidden border border-slate-200 rounded-xl">
-                                            <div className="overflow-x-auto">
-                                                <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                                                <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                                                    <tr>
-                                                        <th className="px-4 py-3">Assigned Day</th>
-                                                        <th className="px-4 py-3">Effective Date</th>
-                                                        <th className="px-4 py-3 text-right">Action</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-slate-100 bg-white text-slate-700">
-                                                    {data.weekly_offs.map((off, index) => (
-                                                        <tr key={index} className="hover:bg-slate-50/50">
-                                                            <td className="px-4 py-3 font-bold text-indigo-700">{off.weekly_off_day}</td>
-                                                            <td className="px-4 py-3 text-slate-600">{off.effective_date}</td>
-                                                            <td className="px-4 py-3 text-right">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => removeWeeklyOff(index)}
-                                                                    className="p-1 text-slate-400 hover:text-rose-600 rounded-md transition-colors"
-                                                                >
-                                                                    <FiTrash2 className="w-4 h-4" />
-                                                                </button>
-                                                            </td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                                </table>
-                                        </div>
-                                    </div>
-                                ) : (
-                                        <div className="text-center py-6 border-2 border-dashed border-slate-200 rounded-xl">
-                                            <p className="text-xs text-slate-400">No staff-specific weekly offs added.</p>
-                                        </div>
-                                    )}
-                                </div>
+                                <EmployeeWeeklyOffEditor
+                                    weeklyOffs={data.weekly_offs}
+                                    onChange={(next) => setData('weekly_offs', next)}
+                                    selectedCompany={selectedPrimaryCompany}
+                                    appSettings={appSettings}
+                                    errors={errors}
+                                />
                             </div>
                         )}
 

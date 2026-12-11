@@ -734,7 +734,7 @@ export default function Index({
     const selectedCompanyObj = companies.find(c => c.id == selectedCompany);
     const selectedCompanySlug = selectedCompanyObj ? selectedCompanyObj.slug : '';
 
-    const { auth } = usePage().props;
+    const { auth, appSettings } = usePage().props;
     const currentUser = auth?.user || {};
     const canBulkWeeklyOff = !isEmployee && hasPermission(currentUser, 'manage-bulk-weekly-off');
     const bulkWeeklyOffHref = route('employees.index', {
@@ -1260,7 +1260,7 @@ export default function Index({
                                                         {days.map(day => {
                                                             const roster = rosterMap[`${emp.id}_${day.date}`];
                                                             const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
-                                                            const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date));
+                                                            const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
                                                             if (!roster && !isWeeklyOff) return null;
                                                             return (
                                                                 <div key={day.date} className={`flex justify-between items-center p-3 rounded-lg ${isLeave ? 'border border-rose-200 bg-rose-50/70 text-rose-800' : isSelf ? 'bg-white/10' : 'bg-gray-50'} ${isWeeklyOff ? 'border border-amber-200 bg-amber-50/20' : ''}`}>
@@ -1363,7 +1363,7 @@ export default function Index({
                                                                     const roster = rosterMap[`${emp.id}_${day.date}`];
                                                                     const isToday = day.date === todayDate;
                                                                     const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
-                                                                    const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date));
+                                                                    const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
 
                                                                     return (
                                                                         <td key={day.date} className={`p-2 transition-all duration-500 ${isLeave ? 'bg-rose-50/25' : isToday ? (isSelf ? 'bg-indigo-100/30' : 'bg-indigo-50/20') : ''}`}>
