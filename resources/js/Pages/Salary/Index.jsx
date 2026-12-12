@@ -1,23 +1,26 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import React, { useState, useRef, useEffect } from 'react';
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { FaPlus, FaSearch, FaEye, FaEdit, FaTrash, FaMoneyBillWave, FaCheckCircle, FaTimesCircle, FaClock, FaChevronDown, FaFileInvoiceDollar, FaCalculator } from 'react-icons/fa';
+import {
+    FaPlus, FaSearch, FaEye, FaEdit, FaTrash, FaMoneyBillWave,
+    FaCheckCircle, FaTimesCircle, FaClock, FaChevronDown,
+    FaFileInvoiceDollar, FaCalculator
+} from 'react-icons/fa';
 import Avatar from '@/Components/Avatar';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import { resolveCurrency } from '@/helpers/currency';
-import { formatDate } from '@/helpers/dateHelpers';
 
-export default function Index({ 
-    salaryPostings, 
-    month, 
-    year, 
-    companyId = '', 
-    departmentId = '', 
-    employeeId = '', 
-    companies = [], 
-    departments = [], 
-    employees = [], 
-    userRole = 'employee' 
+export default function Index({
+    salaryPostings,
+    month,
+    year,
+    companyId = '',
+    departmentId = '',
+    employeeId = '',
+    companies = [],
+    departments = [],
+    employees = [],
+    userRole = 'employee'
 }) {
     const { auth, appSettings } = usePage().props;
     const user = auth?.user || {};
@@ -102,9 +105,21 @@ export default function Index({
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
+    const months = [
+        { value: 1, label: 'January' }, { value: 2, label: 'February' }, { value: 3, label: 'March' },
+        { value: 4, label: 'April' }, { value: 5, label: 'May' }, { value: 6, label: 'June' },
+        { value: 7, label: 'July' }, { value: 8, label: 'August' }, { value: 9, label: 'September' },
+        { value: 10, label: 'October' }, { value: 11, label: 'November' }, { value: 12, label: 'December' }
+    ];
+
+    const currentYear = new Date().getFullYear();
+    const years = Array.from({ length: 10 }, (_, i) => currentYear - i);
+
+    const closeModal = () => setModal(prev => ({ ...prev, show: false }));
+
     const handleBulkGenerate = (e) => {
         e.preventDefault();
-        
+
         if (bulkData.employee_ids.length === 0) {
             setModal({
                 show: true,
@@ -175,7 +190,9 @@ export default function Index({
         return Object.values(value).reduce((sum, amt) => sum + (parseFloat(amt) || 0), 0);
     };
 
-    const filteredPostings = (salaryPostings?.data || []).filter((posting) => {
+    const allRows = salaryPostings?.data || [];
+
+    const filteredPostings = allRows.filter((posting) => {
         const q = searchQuery.trim().toLowerCase();
         if (!q) return true;
         const empName = String(posting.employee?.name || '').toLowerCase();
@@ -193,66 +210,67 @@ export default function Index({
         }).format(isNaN(num) ? 0 : num);
     };
 
-    const getStatusStyles = (status) => {
-        const s = status?.toLowerCase() || '';
-        if (s === 'approved') return {
-            bg: 'bg-emerald-500/10',
-            text: 'text-emerald-600',
-            border: 'border-emerald-500/20',
-            icon: <FaCheckCircle size={10} />
-        };
-        if (s === 'posted') return {
-            bg: 'bg-blue-500/10',
-            text: 'text-blue-600',
-            border: 'border-blue-500/20',
-            icon: <FaFileInvoiceDollar size={10} />
-        };
-        if (s === 'rejected') return {
-            bg: 'bg-rose-500/10',
-            text: 'text-rose-600',
-            border: 'border-rose-500/20',
-            icon: <FaTimesCircle size={10} />
-        };
-        return {
-            bg: 'bg-amber-500/10',
-            text: 'text-amber-600',
-            border: 'border-amber-500/20',
-            icon: <FaClock size={10} />
-        };
-    };
+        const getStatusStyles = (status) => {
+            const s = status?.toLowerCase() || '';
+            if (s === 'approved') return {
+                bg: 'bg-emerald-500/10',
+                text: 'text-emerald-600',
+                border: 'border-emerald-500/20',
+                icon: <FaCheckCircle size={10} />
+            };
+                if (s === 'posted') return {
+                    bg: 'bg-blue-500/10',
+                    text: 'text-blue-600',
+                    border: 'border-blue-500/20',
+                    icon: <FaFileInvoiceDollar size={10} />
+                };
+                if (s === 'rejected') return {
+                    bg: 'bg-rose-500/10',
+                    text: 'text-rose-600',
+                    border: 'border-rose-500/20',
+                    icon: <FaTimesCircle size={10} />
+                };
+                return {
+                    bg: 'bg-amber-500/10',
+                    text: 'text-amber-600',
+                    border: 'border-amber-500/20',
+                    icon: <FaClock size={10} />
+                };
+            };
 
-    const closeModal = () => setModal(prev => ({ ...prev, show: false }));
-
-    const handleDelete = (id) => {
-        setModal({
-            show: true,
-            title: 'Delete Record',
-            message: 'Are you sure you want to delete this salary record? This action cannot be undone.',
-            type: 'danger',
-            onConfirm: () => {
-                setModal(prev => ({ ...prev, processing: true }));
-                router.delete(route('salary-postings.destroy', id), {
-                    onFinish: () => closeModal()
+            const handleDelete = (id) => {
+                setModal({
+                    show: true,
+                    title: 'Delete Record',
+                    message: 'Are you sure you want to delete this salary record? This action cannot be undone.',
+                    type: 'danger',
+                    onConfirm: () => {
+                        setModal(prev => ({ ...prev, processing: true }));
+                        router.delete(route('salary-postings.destroy', id), {
+                            onFinish: () => closeModal()
+                        });
+                    }
                 });
-            }
-        });
+            };
+
+    const [selectedIds, setSelectedIds] = useState([]);
+    const selectedRecords = allRows.filter((item) => selectedIds.includes(item.id));
+    const hasDeletableSelection = selectedRecords.some(
+        (item) => (item.status || '').toLowerCase() !== 'approved'
+    );
+    const hasApprovableSelection = selectedRecords.some(
+        (item) => (item.status || '').toLowerCase() !== 'approved'
+    );
+    const hasActiveFilters = Boolean(searchQuery.trim() || companyId || departmentId || employeeId);
+
+    const resetFilters = () => {
+        setSearchQuery('');
+        router.get(route('salary-postings.index'), { month, year }, { preserveState: true });
     };
-
-    const months = [
-        { value: 1, label: 'January' }, { value: 2, label: 'February' }, { value: 3, label: 'March' },
-        { value: 4, label: 'April' }, { value: 5, label: 'May' }, { value: 6, label: 'June' },
-        { value: 7, label: 'July' }, { value: 8, label: 'August' }, { value: 9, label: 'September' },
-        { value: 10, label: 'October' }, { value: 11, label: 'November' }, { value: 12, label: 'December' }
-    ];
-
-    const currentYear = new Date().getFullYear();
-    const years = Array.from({ length: 10 }, (_, i) => currentYear - i);
-
-    const [selectedIds, setSelectedIds] = React.useState([]);
 
     const toggleSelectAll = (e) => {
         if (e.target.checked) {
-            setSelectedIds(salaryPostings.data.map(p => p.id));
+            setSelectedIds(allRows.map(p => p.id));
         } else {
             setSelectedIds([]);
         }
@@ -288,199 +306,311 @@ export default function Index({
         });
     };
 
+    const totalNetPayroll = allRows.reduce((acc, curr) => acc + parseFloat(curr.net_salary || 0), 0);
+    const approvedCount = allRows.filter((p) => (p.status || '').toLowerCase() === 'approved').length;
+    const pendingCount = allRows.filter((p) => (p.status || '').toLowerCase() !== 'approved').length;
+
     return (
         <AuthenticatedLayout>
             <Head title="Salary Management" />
 
-            <div className="p-3 sm:p-6 lg:p-8 space-y-4 sm:space-y-6">
-                {/* Summary Cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                    <div className="rounded-xl p-3.5 sm:p-4 text-white shadow-md relative overflow-hidden group min-w-0" style={{ backgroundColor: 'var(--secondary-color)' }}>
-                        <div className="absolute -right-3 -bottom-3 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
-                            <FaMoneyBillWave size={60} />
+                                                <div className="w-full space-y-5 pb-10">
+                                                    {/* Summary KPI Row */}
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                                        <div
+                                                            className="rounded-2xl p-5 text-white shadow-md relative overflow-hidden group"
+                                                            style={{
+                                                                background: 'linear-gradient(135deg, var(--primary-color, #090b4e) 0%, var(--secondary-color, #103c7f) 100%)',
+                                                            }}
+                                                        >
+                                                            <div className="absolute -right-3 -bottom-3 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
+                                                                <FaMoneyBillWave size={72} />
+                                                            </div>
+                                                            <p className="text-[11px] font-semibold text-white/75 uppercase tracking-wider">Total Net Payroll</p>
+                                                            <h3 className="text-2xl font-bold text-white mt-1.5 tabular-nums truncate">
+                                                                {formatCurrency(totalNetPayroll)}
+                                                            </h3>
+                                                            <div className="mt-3 flex items-center gap-2">
+                                                                <span className="text-[10px] font-semibold uppercase tracking-wider bg-white/15 border border-white/20 px-2.5 py-0.5 rounded-full text-white">
+                                                                    Live Period Total
+                                                                </span>
+                                                            </div>
+                                                        </div>
+
+                    <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
+                        <div>
+                            <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Total Records</p>
+                            <div className="flex items-baseline gap-2 mt-1.5">
+                                <h3 className="text-2xl font-bold text-slate-900 tabular-nums">{salaryPostings.total}</h3>
+                                <span className="text-xs text-slate-400">postings</span>
+                            </div>
                         </div>
-                        <p className="text-[10px] sm:text-[11px] font-normal text-slate-300 uppercase tracking-normal mb-1 truncate">Total Salary</p>
-                        <h3 className="text-base sm:text-xl font-normal text-white truncate">
-                            {formatCurrency(salaryPostings.data.reduce((acc, curr) => acc + parseFloat(curr.net_salary || 0), 0))}
-                        </h3>
-                        <div className="mt-2.5 sm:mt-3">
-                            <span className="text-[9px] sm:text-[10px] font-normal uppercase tracking-normal bg-white/10 px-2 py-0.5 rounded text-white/80">Live Data</span>
+                        <div className="mt-3 flex items-center justify-between gap-2">
+                            <div className="flex -space-x-1.5">
+                                {allRows.slice(0, 4).map((p, i) => (
+                                    <div key={i} className="w-6 h-6 rounded-full border-2 border-white bg-primary-light text-primary flex items-center justify-center text-[10px] font-bold">
+                                        {p.employee?.name?.charAt(0)?.toUpperCase() || '?'}
+                                    </div>
+                                ))}
+                            </div>
+                            <span className="text-[11px] text-slate-500">
+                                {approvedCount} approved &bull; {pendingCount} open
+                            </span>
                         </div>
                     </div>
 
-                    <div className="bg-white rounded-xl p-3.5 sm:p-4 border border-slate-200 shadow-sm min-w-0">
-                        <p className="text-[10px] sm:text-[11px] font-normal text-slate-400 uppercase tracking-normal mb-1 truncate">Total</p>
-                        <h3 className="text-base sm:text-xl font-normal text-slate-900 truncate">{salaryPostings.total} <span className="text-xs text-slate-400 font-normal">records</span></h3>
-                        <div className="mt-2.5 sm:mt-3 flex -space-x-1.5">
-                            {salaryPostings.data.slice(0, 4).map((p, i) => (
-                                <div key={i} className="w-5 h-5 rounded-full border-2 border-white bg-slate-200 flex items-center justify-center text-[8px] font-normal text-slate-600">
-                                    {p.employee?.name?.charAt(0)}
-                                </div>
-                            ))}
+                    <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
+                        <div>
+                            <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Payroll Period</p>
+                            <h3 className="text-2xl font-bold text-slate-900 mt-1.5 truncate">
+                                {months.find(m => m.value == month)?.label || 'Period'}
+                            </h3>
                         </div>
+                        <p className="text-xs font-semibold text-primary mt-3">Cycle Year: {year}</p>
                     </div>
 
-                    <div className="bg-white rounded-xl p-3.5 sm:p-4 border border-slate-200 shadow-sm min-w-0">
-                        <p className="text-[10px] sm:text-[11px] font-normal text-slate-400 uppercase tracking-normal mb-1 truncate">Period</p>
-                        <h3 className="text-base sm:text-xl font-normal text-slate-900 truncate">
-                            {months.find(m => m.value == month)?.label || 'Period'}
-                        </h3>
-                        <p className="text-xs font-normal text-primary mt-1">{year}</p>
-                    </div>
-
-                    <div className="bg-white rounded-xl p-3.5 sm:p-4 border border-slate-200 shadow-sm min-w-0">
-                        <p className="text-[10px] sm:text-[11px] font-normal text-slate-400 uppercase tracking-normal mb-1 truncate">Status</p>
-                        <div className="flex items-center gap-2 mt-2">
-                            <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
-                            <span className="text-xs sm:text-sm font-normal text-slate-700">Active</span>
+                    <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
+                        <div>
+                            <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Approval Status</p>
+                            <div className="flex items-center gap-2 mt-2">
+                                <span className={`w-2.5 h-2.5 rounded-full ${pendingCount > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+                                <span className="text-base font-bold text-slate-900">
+                                    {allRows.length === 0
+                                        ? 'No Records'
+                                        : pendingCount === 0
+                                            ? 'All Approved'
+                                            : `${pendingCount} Pending Action`}
+                                </span>
+                            </div>
                         </div>
+                        <p className="text-[11px] text-slate-500 mt-3">
+                            {approvedCount > 0 ? `${approvedCount} locked against deletion` : 'Draft & pending records editable'}
+                        </p>
                     </div>
                 </div>
 
-                {/* Filter / Controls */}
-                <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white p-3 rounded-lg border border-slate-200 shadow-sm overflow-x-auto">
-                    <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-                        <div className="relative min-w-[180px]">
-                            <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={11} />
-                            <input
-                                type="text"
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder="Search employee, code, status..."
-                                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 placeholder-slate-400 focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all outline-none"
-                            />
-                        </div>
-                        <select
-                            className="bg-slate-50 border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-700 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 cursor-pointer transition-all"
-                            value={month || ''}
-                            onChange={(e) => router.get(route('salary-postings.index'), { month: e.target.value, year, company_id: companyId, department_id: departmentId, employee_id: employeeId }, { preserveState: true })}
-                        >
-                            {months.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                        </select>
-                        <select
-                            className="bg-slate-50 border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-700 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 cursor-pointer transition-all"
-                            value={year || ''}
-                            onChange={(e) => router.get(route('salary-postings.index'), { month, year: e.target.value, company_id: companyId, department_id: departmentId, employee_id: employeeId }, { preserveState: true })}
-                        >
-                            {years.map(y => <option key={y} value={y}>{y}</option>)}
-                        </select>
-
-                        {/* Company Filter (Admin Only) */}
-                        {companies.length > 0 && (
-                            <select
-                                className="bg-slate-50 border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-700 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 cursor-pointer transition-all min-w-[130px]"
-                                value={companyId || ''}
-                                onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: e.target.value, department_id: '', employee_id: '' }, { preserveState: true })}
-                            >
-                                <option value="">All Companies</option>
-                                {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                            </select>
-                        )}
-
-                        {/* Department Filter */}
-                        <select
-                            className="bg-slate-50 border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-700 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 cursor-pointer transition-all min-w-[130px]"
-                            value={departmentId || ''}
-                            onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: companyId, department_id: e.target.value, employee_id: '' }, { preserveState: true })}
-                        >
-                            <option value="">All Departments</option>
-                            {departments
-                                .filter(d => !companyId || d.company_id == companyId)
-                                .map(d => <option key={d.id} value={d.id}>{d.name}</option>)
-                            }
-                        </select>
-
-                        {/* Employee Filter */}
-                        <select
-                            className="bg-slate-50 border border-slate-200 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-700 focus:ring-1 focus:ring-primary/30 focus:border-primary/40 cursor-pointer transition-all min-w-[130px]"
-                            value={employeeId || ''}
-                            onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: companyId, department_id: departmentId, employee_id: e.target.value }, { preserveState: true })}
-                        >
-                            <option value="">All Employees</option>
-                            {employees
-                                .filter(emp => (!companyId || emp.company_id == companyId) && (!departmentId || emp.department_id == departmentId))
-                                .map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)
-                            }
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-2 w-full md:w-auto">
-                        {selectedIds.length > 0 && (canManagePayroll || canApprovePayroll) && (
-                            <div className="flex items-center gap-2 bg-primary/5 px-3 py-1.5 rounded-lg border border-primary/10">
-                                <span className="text-xs font-semibold text-primary">{selectedIds.length} selected</span>
-                                {canApprovePayroll && (
-                                    <button onClick={() => handleBulkAction('approve')} title="Bulk Approve" className="p-1.5 bg-white text-emerald-600 rounded hover:bg-emerald-50 border border-emerald-100 transition-all"><FaCheckCircle size={11} /></button>
-                                )}
-                                {canManagePayroll && (
-                                    <button onClick={() => handleBulkAction('delete')} title="Bulk Delete" className="p-1.5 bg-white text-rose-600 rounded hover:bg-rose-50 border border-rose-100 transition-all"><FaTrash size={11} /></button>
-                                )}
+                {/* Unified Action Header & Filter Grid */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    {/* Top Row: Title + Selection Actions + Payroll Action Buttons */}
+                    <div className="px-5 py-4 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <div>
+                                <h2 className="text-base font-bold text-slate-900">Salary Postings</h2>
+                                <p className="text-xs text-slate-500">Filter by cycle, branch, department, or employee</p>
                             </div>
-                        )}
+
+                            {selectedIds.length > 0 && (canManagePayroll || canApprovePayroll) && (
+                                <div className="inline-flex flex-wrap items-center gap-2 bg-primary-light px-3 py-1.5 rounded-xl border border-primary/20">
+                                    <span className="text-xs font-bold text-primary whitespace-nowrap">
+                                        {selectedIds.length} selected
+                                    </span>
+                                    {canApprovePayroll && hasApprovableSelection && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleBulkAction('approve')}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap"
+                                            title="Bulk Approve Selected"
+                                        >
+                                            <FaCheckCircle size={10} />
+                                            <span>Approve</span>
+                                        </button>
+                                    )}
+                                    {canManagePayroll && hasDeletableSelection && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleBulkAction('delete')}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap"
+                                            title="Bulk Delete Draft/Rejected Selected"
+                                        >
+                                            <FaTrash size={10} />
+                                            <span>Delete</span>
+                                        </button>
+                                    )}
+                                    {!hasApprovableSelection && !hasDeletableSelection && (
+                                        <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                            Approved (Locked)
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
                         {canManagePayroll && (
-                            <div className="flex gap-2 flex-wrap md:flex-nowrap">
+                            <div className="flex flex-wrap items-center gap-2">
                                 <a
                                     href={`${route('reports.salary.export.excel')}?month=${month}&year=${year}${companyId ? `&company_id=${companyId}` : ''}${departmentId ? `&department_id=${departmentId}` : ''}`}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white rounded-lg text-xs font-normal hover:bg-emerald-700 shadow shadow-emerald-600/20 transition-all active:scale-95 whitespace-nowrap"
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
                                 >
-                                    <FaFileInvoiceDollar size={11} />
-                                    Bank Payment File
+                                    <FaFileInvoiceDollar size={12} />
+                                    <span>Bank Payment File</span>
                                 </a>
                                 <button
+                                    type="button"
                                     onClick={() => setAutoUpdateModal(true)}
-                                    className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs font-normal hover:brightness-110 shadow shadow-indigo-600/20 transition-all active:scale-95 whitespace-nowrap"
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
                                 >
-                                    <FaCalculator size={10} />
-                                    Auto Update Payroll
+                                    <FaCalculator size={11} className="text-slate-500" />
+                                    <span>Auto Update Payroll</span>
                                 </button>
                                 <button
+                                    type="button"
                                     onClick={() => setBulkModal(true)}
-                                    className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-normal hover:brightness-110 shadow shadow-slate-900/20 transition-all active:scale-95 whitespace-nowrap"
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-primary-light hover:opacity-90 text-primary border border-primary/20 rounded-xl text-xs font-semibold transition-all whitespace-nowrap"
                                 >
-                                    <FaCalculator size={10} />
-                                    Bulk Generate Payroll
+                                    <FaCalculator size={11} />
+                                    <span>Bulk Generate Payroll</span>
                                 </button>
                                 <Link
                                     href={route('salary-postings.create')}
-                                    className="flex items-center gap-1.5 px-4 py-2 bg-primary text-white rounded-lg text-xs font-normal hover:brightness-110 shadow shadow-primary/20 transition-all active:scale-95 whitespace-nowrap"
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary hover:brightness-110 text-white rounded-xl text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
                                 >
                                     <FaPlus size={10} />
-                                    Calculate Salary
+                                    <span>Calculate Salary</span>
                                 </Link>
                             </div>
                         )}
                     </div>
+
+                    {/* Bottom Row: Clean 6-Column Labeled Filter Grid */}
+                    <div className="px-5 py-3.5 bg-slate-50/75 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                        <div className={companies.length === 0 ? 'lg:col-span-2' : ''}>
+                            <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                Search
+                            </label>
+                            <div className="relative">
+                                <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={11} />
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Name, code, status..."
+                                    className="w-full h-9 pl-8 pr-3 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 placeholder-slate-400 focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all outline-none"
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                Month
+                            </label>
+                            <select
+                                className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary cursor-pointer transition-all"
+                                value={month || ''}
+                                onChange={(e) => router.get(route('salary-postings.index'), { month: e.target.value, year, company_id: companyId, department_id: departmentId, employee_id: employeeId }, { preserveState: true })}
+                            >
+                                {months.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                            </select>
+                        </div>
+
+                        <div>
+                            <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                Year
+                            </label>
+                            <select
+                                className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary cursor-pointer transition-all"
+                                value={year || ''}
+                                onChange={(e) => router.get(route('salary-postings.index'), { month, year: e.target.value, company_id: companyId, department_id: departmentId, employee_id: employeeId }, { preserveState: true })}
+                            >
+                                {years.map(y => <option key={y} value={y}>{y}</option>)}
+                            </select>
+                        </div>
+
+                        {companies.length > 0 && (
+                            <div>
+                                <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                    Company / Branch
+                                </label>
+                                <select
+                                    className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary cursor-pointer transition-all"
+                                    value={companyId || ''}
+                                    onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: e.target.value, department_id: '', employee_id: '' }, { preserveState: true })}
+                                >
+                                    <option value="">All Companies</option>
+                                    {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                </select>
+                            </div>
+                        )}
+
+                        <div>
+                            <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                Department
+                            </label>
+                            <select
+                                className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary cursor-pointer transition-all"
+                                value={departmentId || ''}
+                                onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: companyId, department_id: e.target.value, employee_id: '' }, { preserveState: true })}
+                            >
+                                <option value="">All Departments</option>
+                                {departments
+                                    .filter(d => !companyId || d.company_id == companyId)
+                                    .map(d => <option key={d.id} value={d.id}>{d.name}</option>)
+                                }
+                            </select>
+                        </div>
+
+                        <div>
+                            <div className="flex items-center justify-between mb-1">
+                                <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                                    Employee
+                                </label>
+                                {hasActiveFilters && (
+                                    <button
+                                        type="button"
+                                        onClick={resetFilters}
+                                        className="text-[10px] font-semibold text-primary hover:underline"
+                                    >
+                                        Reset
+                                    </button>
+                                )}
+                            </div>
+                            <select
+                                className="w-full h-9 bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary cursor-pointer transition-all"
+                                value={employeeId || ''}
+                                onChange={(e) => router.get(route('salary-postings.index'), { month, year, company_id: companyId, department_id: departmentId, employee_id: e.target.value }, { preserveState: true })}
+                            >
+                                <option value="">All Employees</option>
+                                {employees
+                                    .filter(emp => (!companyId || emp.company_id == companyId) && (!departmentId || emp.department_id == departmentId))
+                                    .map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)
+                                }
+                            </select>
+                        </div>
+                    </div>
                 </div>
 
-                {/* Table */}
-                <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+                {/* Salary Postings Table */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                     <div className="overflow-x-auto">
                         <table className="w-full border-separate border-spacing-0">
                             <thead>
                                 <tr className="bg-slate-50">
-                                    <th className="px-4 py-2.5 text-left border-b border-slate-100">
-                                        <div className="flex items-center gap-2">
-                                            <input
-                                                type="checkbox"
-                                                className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
-                                                onChange={toggleSelectAll}
-                                                checked={selectedIds.length === salaryPostings.data.length && salaryPostings.data.length > 0}
-                                            />
-                                            <span className="text-[11px] font-normal text-slate-500 uppercase tracking-normal">Employee</span>
+                                    <th className="px-4 py-3 text-left border-b border-slate-100">
+                                        <div className="flex items-center gap-2.5">
+                                            {(canManagePayroll || canApprovePayroll) && (
+                                                <input
+                                                    type="checkbox"
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer"
+                                                    onChange={toggleSelectAll}
+                                                    checked={selectedIds.length === allRows.length && allRows.length > 0}
+                                                />
+                                            )}
+                                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Employee</span>
                                         </div>
                                     </th>
-                                    <th className="px-4 py-2.5 text-left text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Salary</th>
-                                    <th className="px-4 py-2.5 text-left text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Deductions</th>
-                                    <th className="px-4 py-2.5 text-left text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Net Pay</th>
-                                    <th className="px-4 py-2.5 text-left text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Status</th>
-                                    <th className="px-4 py-2.5 text-right text-[11px] font-normal text-slate-500 uppercase tracking-normal border-b border-slate-100">Actions</th>
+                                    <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-100">Salary</th>
+                                    <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-100">Deductions</th>
+                                    <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-100">Net Pay</th>
+                                    <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-100">Status</th>
+                                    <th className="px-4 py-3 text-right text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-100">Actions</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                                 {filteredPostings.length > 0 ? (
                                     filteredPostings.map((posting) => {
                                         const statusStyle = getStatusStyles(posting.status);
+                                        const isApproved = (posting.status || '').toLowerCase() === 'approved';
                                         const allowanceTotal = sumComponentMap(posting.allowances);
                                         const deductionTotal = sumComponentMap(posting.deductions) + (parseFloat(posting.leave_deduction) || 0);
                                         const overtimeTotal = parseFloat(posting.overtime_amount) || 0;
@@ -491,7 +621,7 @@ export default function Index({
                                                         {(canManagePayroll || canApprovePayroll) && (
                                                             <input
                                                                 type="checkbox"
-                                                                className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
+                                                                className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer"
                                                                 checked={selectedIds.includes(posting.id)}
                                                                 onChange={() => toggleSelect(posting.id)}
                                                             />
@@ -535,6 +665,7 @@ export default function Index({
                                                         <Link
                                                             href={route('salary-postings.show', posting.id)}
                                                             className="p-1.5 text-slate-400 hover:text-primary hover:bg-primary/5 rounded transition-all"
+                                                            title="View Details"
                                                         >
                                                             <FaEye size={12} />
                                                         </Link>
@@ -543,15 +674,20 @@ export default function Index({
                                                                 <Link
                                                                     href={route('salary-postings.edit', posting.id)}
                                                                     className="p-1.5 text-slate-400 hover:text-primary hover:bg-primary/5 rounded transition-all"
+                                                                    title="Edit"
                                                                 >
                                                                     <FaEdit size={12} />
                                                                 </Link>
-                                                                <button
-                                                                    onClick={() => handleDelete(posting.id)}
-                                                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-all"
-                                                                >
-                                                                    <FaTrash size={12} />
-                                                                </button>
+                                                                {!isApproved && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleDelete(posting.id)}
+                                                                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-all"
+                                                                        title="Delete"
+                                                                    >
+                                                                        <FaTrash size={12} />
+                                                                    </button>
+                                                                )}
                                                             </>
                                                         )}
                                                     </div>
@@ -669,7 +805,6 @@ export default function Index({
                                 <div className="space-y-1" ref={companyDropRef}>
                                     <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Companies (Branches)</label>
                                     <div className="relative">
-                                        {/* Trigger Button */}
                                         <button
                                             type="button"
                                             onClick={() => { setCompanyDropOpen(v => !v); setDeptDropOpen(false); setDeptSearch(''); }}
@@ -688,14 +823,12 @@ export default function Index({
                                             />
                                         </button>
 
-                                        {/* Dropdown Panel */}
                                         {companyDropOpen && (() => {
                                             const filteredCompanies = companies.filter(c =>
                                                 c.name.toLowerCase().includes(companySearch.toLowerCase())
                                             );
                                             return (
                                                 <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
-                                                    {/* Search Bar */}
                                                     <div className="px-3 py-2 border-b border-slate-100">
                                                         <div className="relative">
                                                             <FaSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-300" size={10} />
@@ -710,7 +843,6 @@ export default function Index({
                                                             />
                                                         </div>
                                                     </div>
-                                                    {/* Select All */}
                                                     <div
                                                         className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer border-b border-slate-100"
                                                         onClick={() => {
@@ -726,7 +858,6 @@ export default function Index({
                                                         />
                                                         <span className="text-xs font-semibold text-slate-700">Select All</span>
                                                     </div>
-                                                    {/* Individual items */}
                                                     <div className="max-h-[150px] overflow-y-auto">
                                                         {filteredCompanies.length === 0 ? (
                                                             <p className="px-3 py-2 text-xs text-slate-400">No results found</p>
@@ -762,7 +893,6 @@ export default function Index({
                             <div className="space-y-1" ref={deptDropRef}>
                                 <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Departments</label>
                                 <div className="relative">
-                                    {/* Trigger Button */}
                                     <button
                                         type="button"
                                         onClick={() => { setDeptDropOpen(v => !v); setCompanyDropOpen(false); setCompanySearch(''); }}
@@ -782,7 +912,6 @@ export default function Index({
                                         />
                                     </button>
 
-                                    {/* Dropdown Panel */}
                                     {deptDropOpen && (() => {
                                         const visibleDepts = departments
                                             .filter(d => bulkData.company_ids.length === 0 || bulkData.company_ids.includes(d.company_id))
@@ -790,7 +919,6 @@ export default function Index({
                                         const allVisible = departments.filter(d => bulkData.company_ids.length === 0 || bulkData.company_ids.includes(d.company_id));
                                         return (
                                             <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
-                                                {/* Search Bar */}
                                                 <div className="px-3 py-2 border-b border-slate-100">
                                                     <div className="relative">
                                                         <FaSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-300" size={10} />
@@ -805,7 +933,6 @@ export default function Index({
                                                         />
                                                     </div>
                                                 </div>
-                                                {/* Select All */}
                                                 <div
                                                     className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer border-b border-slate-100"
                                                     onClick={() => {
@@ -821,7 +948,6 @@ export default function Index({
                                                     />
                                                     <span className="text-xs font-semibold text-slate-700">Select All</span>
                                                 </div>
-                                                {/* Individual items */}
                                                 <div className="max-h-[150px] overflow-y-auto">
                                                     {visibleDepts.length === 0 ? (
                                                         <p className="px-3 py-2 text-xs text-slate-400">
@@ -851,15 +977,13 @@ export default function Index({
                                             </div>
                                         );
                                     })()}
-
-                                </div>{/* end relative */}
-                            </div>{/* end dept space-y-1 */}
+                                </div>
+                            </div>
 
                             {/* Employee Multi-Select Dropdown */}
                             <div className="space-y-1" ref={bulkEmpDropRef}>
                                 <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Employees</label>
                                 <div className="relative">
-                                    {/* Trigger Button */}
                                     <button
                                         type="button"
                                         onClick={() => { setBulkEmpDropOpen(v => !v); setCompanyDropOpen(false); setDeptDropOpen(false); }}
@@ -883,23 +1007,17 @@ export default function Index({
                                         />
                                     </button>
 
-                                    {/* Dropdown Panel */}
                                     {bulkEmpDropOpen && (() => {
-                                        const visibleEmps = employees
-                                            .filter(emp => {
-                                                const matchesCompany = bulkData.company_ids.length === 0 || bulkData.company_ids.includes(emp.company_id);
-                                                const matchesDept = bulkData.department_ids.length === 0 || bulkData.department_ids.includes(emp.department_id);
-                                                return matchesCompany && matchesDept;
-                                            })
-                                            .filter(emp => emp.name.toLowerCase().includes(bulkEmpSearch.toLowerCase()));
                                         const allVisible = employees.filter(emp => {
                                             const matchesCompany = bulkData.company_ids.length === 0 || bulkData.company_ids.includes(emp.company_id);
                                             const matchesDept = bulkData.department_ids.length === 0 || bulkData.department_ids.includes(emp.department_id);
                                             return matchesCompany && matchesDept;
                                         });
+                                        const visibleEmps = allVisible.filter(emp =>
+                                            emp.name.toLowerCase().includes(bulkEmpSearch.toLowerCase())
+                                        );
                                         return (
                                             <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
-                                                {/* Search Bar */}
                                                 <div className="px-3 py-2 border-b border-slate-100">
                                                     <div className="relative">
                                                         <FaSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-300" size={10} />
@@ -914,7 +1032,6 @@ export default function Index({
                                                         />
                                                     </div>
                                                 </div>
-                                                {/* Select All */}
                                                 <div
                                                     className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer border-b border-slate-100"
                                                     onClick={() => {
@@ -930,7 +1047,6 @@ export default function Index({
                                                     />
                                                     <span className="text-xs font-semibold text-slate-700">Select All</span>
                                                 </div>
-                                                {/* Individual items */}
                                                 <div className="max-h-[150px] overflow-y-auto">
                                                     {visibleEmps.length === 0 ? (
                                                         <p className="px-3 py-2 text-xs text-slate-400">
@@ -984,6 +1100,7 @@ export default function Index({
                 </div>
             )}
 
+            {/* Auto Update Payroll Modal */}
             {autoUpdateModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
                     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-in fade-in zoom-in duration-200">
@@ -1006,7 +1123,6 @@ export default function Index({
                         </div>
 
                         <form onSubmit={handleAutoUpdateApply} className="p-6 space-y-4">
-                            {/* Month Select */}
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                 <div className="space-y-1">
                                     <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Month</label>
@@ -1133,7 +1249,6 @@ export default function Index({
                             <div className="space-y-1" ref={autoDeptDropRef}>
                                 <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Departments</label>
                                 <div className="relative">
-                                    {/* Trigger Button */}
                                     <button
                                         type="button"
                                         onClick={() => { setAutoDeptDropOpen(v => !v); setEmpDropOpen(false); }}
@@ -1153,7 +1268,6 @@ export default function Index({
                                         />
                                     </button>
 
-                                    {/* Dropdown Panel */}
                                     {autoDeptDropOpen && (() => {
                                         const allVisibleDepts = departments.filter(d => autoUpdateData.company_ids.length === 0 || autoUpdateData.company_ids.includes(d.company_id));
                                         const filteredDepts = allVisibleDepts.filter(d =>
@@ -1161,7 +1275,6 @@ export default function Index({
                                         );
                                         return (
                                             <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
-                                                {/* Search Bar */}
                                                 <div className="px-3 py-2 border-b border-slate-100">
                                                     <div className="relative">
                                                         <FaSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-300" size={10} />
@@ -1176,7 +1289,6 @@ export default function Index({
                                                         />
                                                     </div>
                                                 </div>
-                                                {/* Select All */}
                                                 <div
                                                     className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer border-b border-slate-100"
                                                     onClick={() => {
@@ -1196,7 +1308,6 @@ export default function Index({
                                                     />
                                                     <span className="text-xs font-semibold text-slate-700">Select All</span>
                                                 </div>
-                                                {/* Individual items */}
                                                 <div className="max-h-[150px] overflow-y-auto">
                                                     {filteredDepts.length === 0 ? (
                                                         <p className="px-3 py-2 text-xs text-slate-400">{autoDeptSearch ? 'No results found' : 'No departments available'}</p>
@@ -1235,7 +1346,6 @@ export default function Index({
                             <div className="space-y-1" ref={empDropRef}>
                                 <label className="text-[10px] font-normal text-slate-400 uppercase tracking-normal">Employees</label>
                                 <div className="relative">
-                                    {/* Trigger Button */}
                                     <button
                                         type="button"
                                         onClick={() => { setEmpDropOpen(v => !v); setAutoDeptDropOpen(false); }}
@@ -1259,18 +1369,17 @@ export default function Index({
                                         />
                                     </button>
 
-                                    {/* Dropdown Panel */}
                                     {empDropOpen && (() => {
                                         const allVisible = employees.filter(emp => {
                                             const matchesCompany = autoUpdateData.company_ids.length === 0 || autoUpdateData.company_ids.includes(emp.company_id);
                                             const matchesDept = autoUpdateData.department_ids.length === 0 || autoUpdateData.department_ids.includes(emp.department_id);
                                             return matchesCompany && matchesDept;
                                         });
-                                        const visibleEmps = allVisible
-                                            .filter(emp => emp.name.toLowerCase().includes(empSearch.toLowerCase()));
+                                        const visibleEmps = allVisible.filter(emp =>
+                                            emp.name.toLowerCase().includes(empSearch.toLowerCase())
+                                        );
                                         return (
                                             <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
-                                                {/* Search Bar */}
                                                 <div className="px-3 py-2 border-b border-slate-100">
                                                     <div className="relative">
                                                         <FaSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-300" size={10} />
@@ -1285,7 +1394,6 @@ export default function Index({
                                                         />
                                                     </div>
                                                 </div>
-                                                {/* Select All */}
                                                 <div
                                                     className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer border-b border-slate-100"
                                                     onClick={() => {
@@ -1301,7 +1409,6 @@ export default function Index({
                                                     />
                                                     <span className="text-xs font-semibold text-slate-700">Select All</span>
                                                 </div>
-                                                {/* Individual items */}
                                                 <div className="max-h-[150px] overflow-y-auto">
                                                     {visibleEmps.length === 0 ? (
                                                         <p className="px-3 py-2 text-xs text-slate-400">
