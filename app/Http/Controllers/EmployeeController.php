@@ -2003,8 +2003,21 @@ class EmployeeController extends Controller
                 } elseif ($request->status === 'inactive') {
                     $query->inactive();
                 } elseif ($request->status === 'waiting') {
-                    $query->where('manual_status', 'waiting');
+                    $query->pendingOnboarding();
                 }
+            }
+
+            if ($request->query('filter') === 'new_hires' || $request->query('status') === 'new_hires') {
+                $threeMonthsAgo = now()->copy()->subMonths(3)->startOfDay()->toDateString();
+                $today = now()->copy()->endOfDay()->toDateString();
+                $query->whereNotNull('joined_date')
+                    ->where('joined_date', '>=', $threeMonthsAgo)
+                    ->where('joined_date', '<=', $today);
+            }
+
+            $categoryFilter = $request->query('category');
+            if ($categoryFilter && in_array($categoryFilter, ['Permanent', 'Contract', 'Probation', 'Intern'], true)) {
+                $query->where('employee_category', $categoryFilter);
             }
 
             $employees = $query->orderBy('name')->get();
@@ -2100,17 +2113,48 @@ class EmployeeController extends Controller
                 }
             };
 
+            // Legacy `employees.department` is a string column that shares its
+            // name with the department() relation. Property access returns the
+            // string, so `->name` throws "Attempt to read property name on string".
+            $relatedName = function ($model, string $relation): string {
+                if (!$model) {
+                    return '';
+                }
+                if ($model->relationLoaded($relation)) {
+                    $related = $model->getRelation($relation);
+                    if (is_object($related)) {
+                        return (string) ($related->name ?? '');
+                    }
+                }
+                $raw = $model->getAttributes()[$relation] ?? null;
+                return is_string($raw) ? $raw : '';
+            };
+
             $rowNum = 2;
             foreach ($employees as $emp) {
-                $roleName = $emp->user && $emp->user->roles && $emp->user->roles->first() 
-                    ? $emp->user->roles->first()->name 
-                    : ($emp->user ? ($emp->user->role ?? '') : '');
+                $roleName = '';
+                $userAccount = $emp->relationLoaded('user') ? $emp->getRelation('user') : null;
+                if (is_object($userAccount)) {
+                    $roles = $userAccount->relationLoaded('roles') ? $userAccount->getRelation('roles') : null;
+                    $firstRole = (is_object($roles) && method_exists($roles, 'first')) ? $roles->first() : null;
+                    if (is_object($firstRole)) {
+                        $roleName = (string) ($firstRole->name ?? '');
+                    } elseif (is_string($firstRole)) {
+                        $roleName = $firstRole;
+                    } else {
+                        $legacyRole = $userAccount->getAttributes()['role'] ?? ($emp->getAttributes()['role'] ?? '');
+                        $roleName = is_string($legacyRole) ? $legacyRole : '';
+                    }
+                } else {
+                    $legacyRole = $emp->getAttributes()['role'] ?? '';
+                    $roleName = is_string($legacyRole) ? $legacyRole : '';
+                }
 
                 $rowData = [
                     $emp->employee_code,
                     $emp->name,
-                    $emp->company ? $emp->company->name : '',
-                    $emp->department ? $emp->department->name : '',
+                    $relatedName($emp, 'company'),
+                    $relatedName($emp, 'department'),
                     $emp->designation,
                     $roleName,
                     $emp->mobile,

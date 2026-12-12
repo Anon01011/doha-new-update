@@ -57,7 +57,7 @@ export default function Index({ employees, status, filter: initialFilter = '', s
     const [importCompanyId, setImportCompanyId] = useState('');
     const [isImporting, setIsImporting] = useState(false);
     const [importError, setImportError] = useState('');
-    const [categoryFilter, setCategoryFilter] = useState('');
+    const [categoryFilter, setCategoryFilter] = useState(initialParams.get('category') || '');
 
     const [confirmingAction, setConfirmingAction] = useState({
         show: false,
@@ -339,9 +339,12 @@ export default function Index({ employees, status, filter: initialFilter = '', s
         const params = new URLSearchParams();
         if (searchTerm) params.append('search', searchTerm);
         if (status) params.append('status', status);
+        if (filter) params.append('filter', filter);
         if (departmentId) params.append('department_id', departmentId);
+        if (companyIdFilter) params.append('company_id', companyIdFilter);
+        if (categoryFilter) params.append('category', categoryFilter);
         const queryStr = params.toString();
-        window.location.href = queryStr ? `${route('employees.export')}?${queryStr}` : route('employees.export');
+        window.location.href = route('employees.export') + (queryStr ? `?${queryStr}` : '');
     };
 
     const handleImport = (e) => {
