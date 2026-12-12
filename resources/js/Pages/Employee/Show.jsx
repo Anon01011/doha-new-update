@@ -21,7 +21,8 @@ import {
 /*  Static helpers / constants (outside the component so they are created once) */
 /* -------------------------------------------------------------------------- */
 
-const HERO_GRADIENT = 'linear-gradient(135deg, var(--primary-color, #090b4e) 0%, var(--secondary-color, #103c7f) 100%)';
+// Solid theme colour (no gradient). Depth comes from white/black overlays of the same colour.
+const THEME_BG = 'var(--primary-color, #090b4e)';
 
 const HERO_TONE_CLASSES = {
     emerald: 'bg-emerald-500/25 text-emerald-100 border-emerald-400/40',
@@ -463,55 +464,55 @@ export default function ShowEmployee({
 
                 {/* ======================= HERO BANNER ======================= */}
                 <div
-                    className="rounded-2xl shadow-lg overflow-hidden relative text-white"
-                    style={{ background: HERO_GRADIENT }}
+                    className="rounded-3xl shadow-xl overflow-hidden relative text-white"
+                    style={{ background: THEME_BG }}
                 >
-                    {/* Ambient glows */}
+                    {/* Decorative layers: dot grid + glows */}
                     <div
-                        className="absolute -top-24 -right-20 w-80 h-80 rounded-full blur-3xl opacity-25 pointer-events-none"
-                        style={{ backgroundColor: 'var(--accent-color, #818cf8)' }}
+                        className="absolute inset-0 opacity-[0.12] pointer-events-none"
+                        style={{
+                            backgroundImage: 'radial-gradient(circle at 1px 1px, #fff 1px, transparent 0)',
+                            backgroundSize: '22px 22px',
+                            maskImage: 'linear-gradient(to bottom left, black, transparent 70%)',
+                            WebkitMaskImage: 'linear-gradient(to bottom left, black, transparent 70%)',
+                        }}
                     />
-                    <div
-                        className="absolute -bottom-24 left-1/4 w-72 h-72 rounded-full blur-3xl opacity-15 pointer-events-none"
-                        style={{ backgroundColor: 'var(--accent-color, #818cf8)' }}
-                    />
+                    <div className="absolute -top-28 -right-24 w-96 h-96 rounded-full blur-3xl bg-white opacity-[0.08] pointer-events-none" />
+                    <div className="absolute -bottom-32 -left-16 w-80 h-80 rounded-full blur-3xl bg-black opacity-[0.12] pointer-events-none" />
 
-                    {/* Toolbar */}
-                    <div className="px-5 sm:px-7 pt-5 pb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 relative z-10">
-                        <Link
-                            href={route('employees.index')}
-                            className="inline-flex items-center gap-2 text-xs font-semibold text-white/95 hover:text-white bg-white/10 hover:bg-white/20 border border-white/15 px-3.5 py-2 rounded-xl backdrop-blur-sm transition-all whitespace-nowrap"
-                        >
-                            <FiArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                            <span>Back to Employee Directory</span>
-                        </Link>
+                    {/* Top bar: breadcrumb + actions */}
+                    <div className="relative z-10 px-5 sm:px-8 pt-5 flex flex-wrap items-center justify-between gap-3">
+                        <nav className="flex items-center gap-2 text-xs text-white/70 min-w-0">
+                            <Link
+                                href={route('employees.index')}
+                                className="inline-flex items-center gap-1.5 font-semibold text-white/85 hover:text-white transition-colors"
+                            >
+                                <FiArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                                <span>Employees</span>
+                            </Link>
+                            <span className="text-white/30">/</span>
+                            <span className="truncate capitalize">{employee.name}</span>
+                        </nav>
 
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border backdrop-blur-sm whitespace-nowrap ${statusStyle.bannerClass}`}>
-                                <span className={`w-2 h-2 rounded-full ${statusStyle.dot}`} />
-                                <span>{statusStyle.label}</span>
-                            </span>
-
                             {employee.manual_status === 'waiting' && isAuthorized && (
                                 <button
                                     type="button"
                                     onClick={() => setConfirmingApproval(true)}
                                     disabled={processing}
-                                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 text-white rounded-xl text-xs font-semibold shadow-sm transition-all whitespace-nowrap"
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-white rounded-xl text-xs font-semibold shadow-lg shadow-emerald-900/30 transition-all whitespace-nowrap"
                                 >
                                     <FiCheckCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>Approve Profile</span>
                                 </button>
                             )}
-
                             <Link
                                 href={employeeRoute('employees.edit', employee)}
-                                className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-50 text-primary rounded-xl text-xs font-bold shadow-md transition-all whitespace-nowrap"
+                                className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-100 text-primary rounded-xl text-xs font-bold shadow-lg shadow-black/20 transition-all whitespace-nowrap"
                             >
                                 <FiEdit3 className="w-3.5 h-3.5 shrink-0" />
                                 <span>Edit Profile</span>
                             </Link>
-
                             {canDelete && (
                                 <button
                                     type="button"
@@ -526,195 +527,244 @@ export default function ShowEmployee({
                         </div>
                     </div>
 
-                    {/* Identity + compensation */}
-                    <div className="px-5 sm:px-7 py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6 relative z-10">
-                        <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left min-w-0">
-                            {/* Avatar */}
-                            <div className="relative shrink-0">
-                                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden border-2 border-white/30 bg-white/10 shadow-xl flex items-center justify-center backdrop-blur-sm">
+                    {/* Main body */}
+                    <div className="relative z-10 px-5 sm:px-8 pt-6 pb-7 grid grid-cols-1 lg:grid-cols-[auto_1fr_auto] items-center gap-6 lg:gap-8">
+                        {/* Avatar with live status dot */}
+                        <div className="relative shrink-0 mx-auto lg:mx-0 group">
+                            <div className="p-px rounded-[1.5rem] bg-white/30 shadow-2xl">
+                                <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-3xl overflow-hidden bg-white/10 flex items-center justify-center backdrop-blur-sm">
                                     <Avatar src={employee.employee_image} name={employee.name} size="xl" />
                                 </div>
-                                {employee.employee_image && (
+                            </div>
+                            <span
+                                className={`absolute bottom-2 right-2 w-5 h-5 rounded-full border-[3px] ${statusStyle.dot}`}
+                                style={{ borderColor: THEME_BG }}
+                                title={statusStyle.label}
+                            />
+                            {employee.employee_image && (
+                                <button
+                                    type="button"
+                                    onClick={() => openLightbox(employee.employee_image, `${employee.name} - Profile Photo`)}
+                                    className="absolute inset-px rounded-3xl bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
+                                    title="View Full Photo"
+                                >
+                                    <FiEye className="w-5 h-5" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Identity */}
+                        <div className="min-w-0 space-y-3 text-center lg:text-left">
+                            {/* Eyebrow chips */}
+                            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2">
+                                <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-sm ${statusStyle.bannerClass}`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full ${statusStyle.dot}`} />
+                                    <span>{statusStyle.label}</span>
+                                </span>
+                                {employee.employee_category && (
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/10 border border-white/20 text-white/90 capitalize">
+                                        {employee.employee_category}
+                                    </span>
+                                )}
+                                {periodCountdown && (
+                                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-sm ${HERO_TONE_CLASSES[periodCountdown.tone] || HERO_TONE_CLASSES.emerald}`}>
+                                        <FiClock className="w-3 h-3" />
+                                        <span>{periodCountdown.label}</span>
+                                    </span>
+                                )}
+                            </div>
+
+                            {/* Name + code */}
+                            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5">
+                                <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight capitalize leading-tight">
+                                    {employee.name}
+                                </h1>
+                                {employee.employee_code && (
                                     <button
                                         type="button"
-                                        onClick={() => openLightbox(employee.employee_image, `${employee.name} - Profile Photo`)}
-                                        className="absolute -bottom-1.5 -right-1.5 p-1.5 bg-white text-primary hover:bg-slate-100 rounded-lg shadow-md border border-white/60 transition-all"
-                                        title="View Full Photo"
+                                        onClick={() => handleCopy('code', employee.employee_code)}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-black/20 hover:bg-black/30 text-white/90 rounded-lg text-[11px] font-mono font-semibold border border-white/15 transition-colors"
+                                        title="Click to copy employee code"
                                     >
-                                        <FiEye className="w-3.5 h-3.5" />
+                                        <span>{employee.employee_code}</span>
+                                        {copiedKey === 'code'
+                                            ? <FiCheck className="w-3 h-3 text-emerald-300" />
+                                            : <FiCopy className="w-3 h-3 text-white/60" />}
                                     </button>
                                 )}
                             </div>
 
-                            {/* Name, chips, contact */}
-                            <div className="space-y-2.5 min-w-0">
-                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                                    <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight capitalize leading-tight">
-                                        {employee.name}
-                                    </h1>
-
-                                    {employee.employee_code && (
-                                        <button
-                                            type="button"
-                                            onClick={() => handleCopy('code', employee.employee_code)}
-                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded-lg text-xs font-mono font-semibold border border-white/20 backdrop-blur-sm transition-colors"
-                                            title="Click to copy employee code"
-                                        >
-                                            <span>{employee.employee_code}</span>
-                                            {copiedKey === 'code'
-                                                ? <FiCheck className="w-3 h-3 text-emerald-300" />
-                                                : <FiCopy className="w-3 h-3 text-white/70" />}
-                                        </button>
-                                    )}
-
-                                    {periodCountdown && (
-                                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-sm ${HERO_TONE_CLASSES[periodCountdown.tone] || HERO_TONE_CLASSES.emerald}`}>
-                                            <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                                            <span>{periodCountdown.label}</span>
+                            {/* Role line */}
+                            <p className="flex flex-wrap items-center justify-center lg:justify-start gap-x-2.5 gap-y-1 text-sm text-white/80">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                                    <FiBriefcase className="w-4 h-4 text-white/70" />
+                                    {employee.designation || 'Staff'}
+                                </span>
+                                <span className="text-white/30">&bull;</span>
+                                <span className="inline-flex items-center gap-1.5">
+                                    <FiLayers className="w-4 h-4 text-white/60" />
+                                    {primaryBranchName}
+                                </span>
+                                {assignedDepartments.length > 0 && (
+                                    <>
+                                        <span className="text-white/30">&bull;</span>
+                                        <span className="inline-flex items-center gap-1.5 text-white/70" title={assignedDepartments.map((d) => d.name).join(', ')}>
+                                            <span>{assignedDepartments.slice(0, 2).map((d) => d.name).join(', ')}</span>
+                                            {assignedDepartments.length > 2 && (
+                                                <span className="px-1.5 py-0.5 rounded-md bg-white/15 border border-white/20 text-[10px] font-bold text-white">
+                                                    +{assignedDepartments.length - 2}
+                                                </span>
+                                            )}
                                         </span>
-                                    )}
-                                </div>
+                                    </>
+                                )}
+                            </p>
 
-                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs">
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/15 border border-white/15 text-white font-semibold">
-                                        <FiBriefcase className="w-3.5 h-3.5 text-white/80 shrink-0" />
-                                        <span>{employee.designation || 'Staff'}</span>
+                            {/* Contact */}
+                            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2 pt-0.5">
+                                {employee.mobile && (
+                                    <a
+                                        href={`tel:${employee.mobile}`}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white/90 transition-colors"
+                                    >
+                                        <FiPhone className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                        <span>{employee.mobile}</span>
+                                    </a>
+                                )}
+                                {employee.email && (
+                                    <a
+                                        href={`mailto:${employee.email}`}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white/90 transition-colors max-w-full"
+                                    >
+                                        <FiMail className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                                        <span className="truncate">{employee.email}</span>
+                                    </a>
+                                )}
+                                {employee.location && (
+                                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-white/90 capitalize">
+                                        <FiMapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                        <span>{employee.location}</span>
                                     </span>
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-white font-semibold">
-                                        <FiLayers className="w-3.5 h-3.5 text-white/80 shrink-0" />
-                                        <span>{primaryBranchName}</span>
-                                    </span>
-                                    {assignedDepartments.length > 0 && (
-                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/10 text-white/90 font-medium">
-                                            <span>{assignedDepartments.map((d) => d.name).join(', ')}</span>
-                                        </span>
-                                    )}
-                                </div>
-
-                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1.5 pt-0.5 text-xs text-white/85">
-                                    {employee.mobile && (
-                                        <a href={`tel:${employee.mobile}`} className="inline-flex items-center gap-1.5 hover:text-white transition-colors">
-                                            <FiPhone className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                                            <span className="font-medium">{employee.mobile}</span>
-                                        </a>
-                                    )}
-                                    {employee.email && (
-                                        <a href={`mailto:${employee.email}`} className="inline-flex items-center gap-1.5 hover:text-white transition-colors">
-                                            <FiMail className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                                            <span className="font-medium">{employee.email}</span>
-                                        </a>
-                                    )}
-                                    {employee.location && (
-                                        <span className="inline-flex items-center gap-1.5 capitalize">
-                                            <FiMapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                                            <span className="font-medium">{employee.location}</span>
-                                        </span>
-                                    )}
-                                </div>
+                                )}
                             </div>
                         </div>
 
-                        {/* Compensation card (salary viewers) or tenure card (everyone else) */}
+                        {/* Compensation / tenure card */}
                         {canViewSalary ? (
-                            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl px-5 py-4 shrink-0 min-w-[265px] shadow-lg">
-                                <div className="flex items-center justify-between gap-3">
-                                    <span className="text-[10px] font-bold text-white/75 uppercase tracking-wider">Net Take-Home Pay</span>
-                                    <span className="px-2 py-0.5 rounded-md bg-white/15 border border-white/15 text-[10px] font-semibold text-white">
-                                        {employee.payment_type || 'Bank Transfer'}
-                                    </span>
-                                </div>
-                                <p className="text-2xl sm:text-[26px] font-bold text-white mt-1.5 tabular-nums tracking-tight">
-                                    {currency} {money(netSalary)}
-                                </p>
-                                <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-between gap-4 text-[11px] tabular-nums">
-                                    <span className="text-white/75">
-                                        Basic: <strong className="text-white font-semibold">{currency} {money(basicSalary, 0, 0)}</strong>
-                                    </span>
-                                    {totalAllowances > 0 ? (
-                                        <span className="text-emerald-300 font-semibold">+{currency} {money(totalAllowances, 0, 0)}</span>
-                                    ) : (
-                                        <span className="text-white/70">{employee.no_overtime ? 'No OT' : 'OT Eligible'}</span>
-                                    )}
+                            <div className="w-full lg:w-[300px] rounded-2xl p-px bg-white/20 shadow-2xl">
+                                <div className="rounded-2xl bg-black/20 backdrop-blur-xl px-5 py-4">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-white/70 uppercase tracking-wider">
+                                            <FiDollarSign className="w-3.5 h-3.5" />
+                                            Net Take-Home
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-semibold text-white/90">
+                                            {employee.payment_type || 'Bank Transfer'}
+                                        </span>
+                                    </div>
+                                    <p className="mt-2 tabular-nums tracking-tight leading-none">
+                                        <span className="text-sm font-semibold text-white/60 mr-1.5">{currency}</span>
+                                        <span className="text-3xl font-extrabold text-white">{money(netSalary)}</span>
+                                    </p>
+                                    <div className="mt-4 grid grid-cols-3 gap-2 text-center tabular-nums">
+                                        <div className="rounded-lg bg-white/5 py-1.5">
+                                            <span className="block text-[9px] uppercase tracking-wider text-white/50">Basic</span>
+                                            <span className="text-[11px] font-bold text-white">{money(basicSalary, 0, 0)}</span>
+                                        </div>
+                                        <div className="rounded-lg bg-emerald-400/10 py-1.5">
+                                            <span className="block text-[9px] uppercase tracking-wider text-emerald-200/70">Allow.</span>
+                                            <span className="text-[11px] font-bold text-emerald-300">+{money(totalAllowances, 0, 0)}</span>
+                                        </div>
+                                        <div className="rounded-lg bg-rose-400/10 py-1.5">
+                                            <span className="block text-[9px] uppercase tracking-wider text-rose-200/70">Deduct.</span>
+                                            <span className="text-[11px] font-bold text-rose-300">-{money(totalDeductions, 0, 0)}</span>
+                                        </div>
+                                    </div>
+                                    <p className="mt-3 text-[11px] text-white/60 text-center">
+                                        {employee.no_overtime ? 'Excluded from overtime' : 'Overtime eligible'}
+                                    </p>
                                 </div>
                             </div>
                         ) : (
-                            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl px-5 py-4 shrink-0 min-w-[230px] shadow-lg">
-                                <div className="flex items-center justify-between gap-3">
-                                    <span className="text-[10px] font-bold text-white/75 uppercase tracking-wider">Tenure &amp; Shift</span>
-                                    <span className="px-2 py-0.5 rounded-md bg-white/15 border border-white/15 text-[10px] font-semibold text-white">
-                                        {employee.role_name || 'Staff'}
-                                    </span>
+                            <div className="w-full lg:w-[260px] rounded-2xl p-px bg-white/20 shadow-2xl">
+                                <div className="rounded-2xl bg-black/20 backdrop-blur-xl px-5 py-4">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <span className="text-[10px] font-bold text-white/70 uppercase tracking-wider">Tenure &amp; Shift</span>
+                                        <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-semibold text-white/90">
+                                            {employee.role_name || 'Staff'}
+                                        </span>
+                                    </div>
+                                    <p className="text-3xl font-extrabold text-white mt-2">{tenureLabel || 'New Member'}</p>
+                                    <p className="text-[11px] text-white/70 mt-3 pt-2.5 border-t border-white/15">
+                                        Shift: <span className="text-white font-semibold">{employee.shift || 'Standard Shift'}</span>
+                                    </p>
                                 </div>
-                                <p className="text-xl font-bold text-white mt-1.5">{tenureLabel || 'New Member'}</p>
-                                <p className="text-[11px] text-white/75 mt-1.5 pt-2 border-t border-white/15">
-                                    Shift: <span className="text-white font-semibold">{employee.shift || 'Standard Shift'}</span>
-                                </p>
                             </div>
                         )}
                     </div>
 
                     {/* Key facts strip */}
-                    <div className="bg-black/25 backdrop-blur-sm border-t border-white/10 px-5 sm:px-7 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 relative z-10">
-                        <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-white shrink-0">
-                                <FiLayers className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/65 block">Category &amp; Period</span>
-                                <span className="text-xs sm:text-sm font-bold text-white capitalize truncate block">
-                                    {employee.employee_category || 'Not Set'}
-                                    {displayPeriod && displayPeriod !== 'None' && displayPeriod !== employee.employee_category ? ` • ${displayPeriod}` : ''}
-                                </span>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-white shrink-0">
-                                <FiClock className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/65 block">Joined Date &amp; Tenure</span>
-                                <span className="text-xs sm:text-sm font-bold text-white truncate block">
-                                    {employee.joined_date ? formatDate(employee.joined_date) : 'Not Set'}
-                                    {tenureLabel ? ` (${tenureLabel})` : ''}
-                                </span>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-white shrink-0">
-                                <FiCalendar className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/65 block">End / Expiry Date</span>
-                                <span className="text-xs sm:text-sm font-bold text-white truncate block">
-                                    {periodEndDate ? formatDate(periodEndDate) : (categoryLower.includes('permanent') ? 'No Expiry' : 'Not Set')}
-                                </span>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-white shrink-0">
-                                <FiCalendar className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/65 block mb-0.5">
-                                    Weekly Off ({WEEKLY_OFF_SOURCE_LABELS[weeklyOffInfo.source] || 'Default'})
-                                </span>
-                                {weeklyOffInfo.days.length > 0 ? (
-                                    <div className="flex flex-wrap items-center gap-1">
-                                        {weeklyOffInfo.days.map((day) => (
-                                            <span
-                                                key={day}
-                                                className="px-2 py-0.5 rounded-md bg-white/20 border border-white/25 text-[11px] font-bold text-white leading-tight"
-                                            >
-                                                {day.slice(0, 3)}
-                                            </span>
-                                        ))}
+                    <div className="relative z-10 bg-black/25 backdrop-blur-sm border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:divide-x divide-white/10">
+                        {[
+                            {
+                                icon: FiLayers,
+                                label: 'Category & Period',
+                                value: `${employee.employee_category || 'Not Set'}${displayPeriod && displayPeriod !== 'None' && displayPeriod !== employee.employee_category ? ` • ${displayPeriod}` : ''}`,
+                                capitalize: true,
+                            },
+                            {
+                                icon: FiClock,
+                                label: 'Joined & Tenure',
+                                value: employee.joined_date ? formatDate(employee.joined_date) : 'Not Set',
+                                sub: tenureLabel ? `${tenureLabel} with the company` : null,
+                            },
+                            {
+                                icon: FiCalendar,
+                                label: 'End / Expiry Date',
+                                value: periodEndDate ? formatDate(periodEndDate) : (categoryLower.includes('permanent') ? 'No Expiry' : 'Not Set'),
+                                sub: periodCountdown?.label || null,
+                            },
+                        ].map((fact) => {
+                            const FactIcon = fact.icon;
+                            return (
+                                <div key={fact.label} className="flex items-center gap-3.5 px-5 sm:px-8 py-4 min-w-0">
+                                    <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                                        <FactIcon className="w-[18px] h-[18px] text-white/90" />
                                     </div>
-                                ) : (
-                                    <span className="text-xs sm:text-sm font-bold text-white/80">None Configured</span>
-                                )}
+                                    <div className="min-w-0">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-white/55 block">{fact.label}</span>
+                                        <span className={`text-sm font-bold text-white truncate block ${fact.capitalize ? 'capitalize' : ''}`}>{fact.value}</span>
+                                        {fact.sub && <span className="text-[11px] text-white/60 truncate block">{fact.sub}</span>}
+                                    </div>
+                                </div>
+                            );
+                        })}
+
+                        {/* Weekly off: 7-day strip */}
+                        <div className="flex items-center gap-3.5 px-5 sm:px-8 py-4 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                                <FiCalendar className="w-[18px] h-[18px] text-white/90" />
+                            </div>
+                            <div className="min-w-0">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/55 block">
+                                    Weekly Off &middot; {WEEKLY_OFF_SOURCE_LABELS[weeklyOffInfo.source] || 'Default'}
+                                </span>
+                                <div className="flex items-center gap-1 mt-1.5">
+                                    {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => {
+                                        const isOff = weeklyOffInfo.days.some((x) => x.slice(0, 3).toLowerCase() === d.toLowerCase());
+                                        return (
+                                            <span
+                                                key={d}
+                                                title={d}
+                                                className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${isOff
+                                                    ? 'bg-white text-primary shadow'
+                                                    : 'bg-white/10 text-white/45'}`}
+                                            >
+                                                {d[0]}
+                                            </span>
+                                        );
+                                    })}
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1243,7 +1293,7 @@ export default function ShowEmployee({
                                 <span className="text-[11px] font-semibold text-rose-700 uppercase tracking-wider">- Total Deductions</span>
                                 <p className="text-2xl font-bold text-rose-800 mt-1.5">{currency} {money(totalDeductions)}</p>
                             </div>
-                            <div className="p-5 text-white rounded-2xl shadow-md" style={{ background: HERO_GRADIENT }}>
+                            <div className="p-5 text-white rounded-2xl shadow-md" style={{ background: THEME_BG }}>
                                 <span className="text-[11px] font-semibold text-white/80 uppercase tracking-wider">Net Monthly Take-Home</span>
                                 <p className="text-2xl font-bold text-white mt-1.5">{currency} {money(netSalary)}</p>
                             </div>
