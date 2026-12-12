@@ -56,6 +56,8 @@ class StoreTaskRequest extends FormRequest
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
             'priority' => 'required|in:low,medium,high,urgent',
+            'status' => 'nullable|in:pending,in_progress,completed,cancelled,blocked',
+            'blocked_reason' => 'nullable|string|max:1000',
             'due_date' => 'required|date',
             'estimated_hours' => 'nullable|numeric',
             'category' => 'nullable|string|max:255',

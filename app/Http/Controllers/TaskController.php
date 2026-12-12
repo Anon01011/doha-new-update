@@ -46,9 +46,7 @@ class TaskController extends Controller
             });
         }
 
-        if ($status) {
-            $query->where('status', $status);
-        }
+        $this->applyStatusFilter($query, $status);
 
         if ($priority) {
             $query->where('priority', $priority);
@@ -149,10 +147,15 @@ class TaskController extends Controller
             }
         }
 
-        $validated['status'] = 'pending';
+        $validated['status'] = $validated['status'] ?? 'pending';
+        if ($validated['status'] === 'blocked') {
+            $validated['is_blocked'] = true;
+            $validated['blocked_reason'] = $validated['blocked_reason'] ?? null;
+        }
         $validated['created_by'] = Auth::id();
 
         $task = Task::create($validated);
+        $this->logTaskActivity($task, Auth::user()->name . ' created this task');
 
         // Handle assignments
         if ($request->has('assigned_employee_ids')) {
@@ -251,6 +254,7 @@ class TaskController extends Controller
             'assignments.employee',
             'assignments.timers',
             'updates.employee',
+            'comments.user',
             'project',
             'checklists',
             'subtasks'
@@ -348,7 +352,46 @@ class TaskController extends Controller
             $validated['branch_id'] = $request->branch_id;
         }
 
+        $previousStatus = $task->is_blocked ? 'blocked' : $task->status;
+        if (($validated['status'] ?? null) === 'blocked') {
+            $validated['is_blocked'] = true;
+        } elseif (!empty($validated['status'])) {
+            $validated['is_blocked'] = false;
+            $validated['blocked_reason'] = null;
+        }
+
         $task->update($validated);
+        $task->refresh();
+
+        if ($task->status === 'completed') {
+            $task->assignments()->where('status', '!=', 'cancelled')->update([
+                'status' => 'completed',
+                'progress_percentage' => 100,
+                'completed_date' => now()->toDateString(),
+            ]);
+        } elseif ($task->status === 'cancelled') {
+            $task->assignments()->where('status', '!=', 'completed')->update([
+                'status' => 'cancelled',
+            ]);
+        } elseif ($task->status === 'in_progress') {
+            $task->assignments()->where('status', 'pending')->update([
+                'status' => 'in_progress',
+                'acceptance_status' => 'accepted',
+            ]);
+        } elseif ($task->status === 'blocked') {
+            $task->assignments()->whereNotIn('status', ['completed', 'cancelled'])->update([
+                'status' => 'blocked',
+            ]);
+        }
+
+        $currentStatus = $task->is_blocked ? 'blocked' : $task->status;
+        if ($previousStatus !== $currentStatus) {
+            $this->logTaskActivity(
+                $task,
+                Auth::user()->name . ' changed status from ' . $this->statusLabel($previousStatus) . ' to ' . $this->statusLabel($currentStatus)
+                    . ($currentStatus === 'blocked' && $task->blocked_reason ? ': ' . $task->blocked_reason : '')
+            );
+        }
 
         // Handle assignments sync
         if ($request->has('assigned_employee_ids')) {
@@ -488,6 +531,12 @@ class TaskController extends Controller
             'status' => 'in_progress'
         ]);
 
+        if (in_array($task->status, ['pending', 'cancelled'], true) && !$task->is_blocked) {
+            $task->update(['status' => 'in_progress']);
+        }
+
+        $this->logTaskActivity($task, Auth::user()->name . ' accepted the task');
+
         return back()->with('success', 'Task accepted successfully!');
     }
 
@@ -510,6 +559,8 @@ class TaskController extends Controller
             'status' => 'cancelled'
         ]);
 
+        $this->logTaskActivity($task, Auth::user()->name . ' rejected the task: ' . $request->rejection_reason);
+
         return back()->with('success', 'Task rejected.');
     }
 
@@ -527,7 +578,15 @@ class TaskController extends Controller
         $hasBranchAccess = $user->canAccessCompany($task->branch_id)
             && ($user->isHR() || $user->isManager() || $user->hasPermission('manage-tasks') || $user->hasPermission('edit-tasks'));
 
-        if (!$isAssigneeOrCreator && !$hasBranchAccess) {
+        $isProjectLead = false;
+        if ($task->project_id && $empId) {
+            $isProjectLead = \App\Models\ProjectMember::where('project_id', $task->project_id)
+                ->where('employee_id', $empId)
+                ->where('role', 'lead')
+                ->exists();
+        }
+
+        if (!$isAssigneeOrCreator && !$hasBranchAccess && !$isProjectLead) {
             abort(403, 'Unauthorized access to modify this task.');
         }
     }
@@ -537,9 +596,16 @@ class TaskController extends Controller
         $this->authorizeTaskModification($task);
         $request->validate(['blocked_reason' => 'required|string|max:1000']);
         $task->update([
+            'status' => 'blocked',
             'is_blocked' => true,
             'blocked_reason' => $request->blocked_reason
         ]);
+
+        $task->assignments()->whereNotIn('status', ['completed', 'cancelled'])->update([
+            'status' => 'blocked',
+        ]);
+
+        $this->logTaskActivity($task, Auth::user()->name . ' blocked the task: ' . $request->blocked_reason);
 
         return back()->with('success', 'Task marked as blocked.');
     }
@@ -548,9 +614,16 @@ class TaskController extends Controller
     {
         $this->authorizeTaskModification($task);
         $task->update([
+            'status' => 'in_progress',
             'is_blocked' => false,
             'blocked_reason' => null
         ]);
+
+        $task->assignments()->where('status', 'blocked')->update([
+            'status' => 'in_progress',
+        ]);
+
+        $this->logTaskActivity($task, Auth::user()->name . ' unblocked the task');
 
         return back()->with('success', 'Task unblocked.');
     }
@@ -633,14 +706,18 @@ class TaskController extends Controller
             'extension_reason' => $request->extension_reason
         ]);
 
+        $this->logTaskActivity($task, Auth::user()->name . ' requested an extension to ' . $request->extension_request_date . ': ' . $request->extension_reason);
+
         return back()->with('success', 'Extension request submitted.');
     }
 
     public function addComment(Request $request, Task $task)
     {
+        $this->authorizeTaskModification($task);
+
         $request->validate([
-            'comment' => 'required|string|max:2000',
-            'file' => 'nullable|file|mimes:jpg,jpeg,png,webp,pdf,doc,docx,txt,zip|max:10240', // 10MB max
+            'comment' => 'nullable|string|max:2000|required_without:file',
+            'file' => 'nullable|file|mimes:jpg,jpeg,png,webp,pdf,doc,docx,txt,zip|max:10240|required_without:comment',
         ]);
 
         $filePath = null;
@@ -651,9 +728,14 @@ class TaskController extends Controller
             $fileName = $request->file('file')->getClientOriginalName();
         }
 
+        $commentText = trim((string) $request->input('comment', ''));
+        if ($commentText === '') {
+            $commentText = $fileName ? 'Uploaded a file' : '';
+        }
+
         $comment = $task->comments()->create([
             'user_id' => Auth::id(),
-            'comment' => $request->comment,
+            'comment' => $commentText,
             'file_path' => $filePath,
             'file_name' => $fileName,
         ]);
@@ -682,7 +764,7 @@ class TaskController extends Controller
         $notifiableUsers = $notifiableUsers->unique('id');
         foreach ($notifiableUsers as $targetUser) {
             try {
-                $targetUser->notify(new \App\Notifications\TaskCommentNotification($task, Auth::user(), $request->comment));
+                $targetUser->notify(new \App\Notifications\TaskCommentNotification($task, Auth::user(), $commentText));
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('Task comment notification failed: ' . $e->getMessage());
             }
@@ -713,9 +795,7 @@ class TaskController extends Controller
                 $q->where('employee_id', $user->employee_id);
             });
 
-        if ($status) {
-            $query->where('status', $status);
-        }
+        $this->applyStatusFilter($query, $status);
 
         if ($priority) {
             $query->where('priority', $priority);
@@ -739,11 +819,16 @@ class TaskController extends Controller
         $user = Auth::user();
         $assignment = $task->assignments()->where('employee_id', $user->employee_id)->firstOrFail();
 
+        $percentage = (int) $request->progress_percentage;
         $assignment->update([
-            'progress_percentage' => $request->progress_percentage,
-            'status' => $request->progress_percentage == 100 ? 'completed' : 'in_progress',
-            'completed_date' => $request->progress_percentage == 100 ? now()->toDateString() : null,
+            'progress_percentage' => $percentage,
+            'status' => $percentage === 100 ? 'completed' : 'in_progress',
+            'acceptance_status' => 'accepted',
+            'completed_date' => $percentage === 100 ? now()->toDateString() : null,
         ]);
+
+        $this->rollUpTaskStatus($task);
+        $this->logTaskActivity($task, Auth::user()->name . ' updated progress to ' . $percentage . '%');
 
         return back()->with('success', 'Progress updated successfully!');
     }
@@ -775,14 +860,8 @@ class TaskController extends Controller
             'completed_date' => now()->toDateString(),
         ]);
 
-        // If all assignments are completed (or this is the only assignment), mark task as completed
-        $pendingAssignments = $task->assignments()->where('status', '!=', 'completed')->exists();
-        if (!$pendingAssignments) {
-            $task->update([
-                'status' => 'completed',
-                'progress' => 100,
-            ]);
-        }
+        $this->rollUpTaskStatus($task);
+        $this->logTaskActivity($task, Auth::user()->name . ' marked the task as Completed');
 
         // Real-time Notification dispatch:
         // - Admin (receives notifications across all branches)
@@ -808,5 +887,140 @@ class TaskController extends Controller
         }
 
         return back()->with('success', 'Task marked as completed!');
+    }
+
+    public function updateStatus(Request $request, Task $task)
+    {
+        $request->validate([
+            'status' => 'required|in:pending,in_progress,completed,cancelled,blocked',
+            'blocked_reason' => 'nullable|string|max:1000',
+        ]);
+
+        if ($request->status === 'blocked' && !$request->filled('blocked_reason') && !$task->blocked_reason) {
+            return back()->withErrors(['blocked_reason' => 'A reason is required to block a task.']);
+        }
+
+        $this->authorizeTaskModification($task);
+
+        $previous = $task->is_blocked ? 'blocked' : $task->status;
+        $status = $request->status;
+
+        if ($status === 'blocked') {
+            $task->update([
+                'status' => 'blocked',
+                'is_blocked' => true,
+                'blocked_reason' => $request->blocked_reason ?: $task->blocked_reason,
+            ]);
+            $task->assignments()->whereNotIn('status', ['completed', 'cancelled'])->update([
+                'status' => 'blocked',
+            ]);
+        } else {
+            $task->update([
+                'status' => $status,
+                'is_blocked' => false,
+                'blocked_reason' => null,
+            ]);
+
+            if ($status === 'completed') {
+                $task->assignments()->where('status', '!=', 'cancelled')->update([
+                    'status' => 'completed',
+                    'progress_percentage' => 100,
+                    'completed_date' => now()->toDateString(),
+                ]);
+            } elseif ($status === 'cancelled') {
+                $task->assignments()->where('status', '!=', 'completed')->update([
+                    'status' => 'cancelled',
+                ]);
+            } elseif ($status === 'in_progress') {
+                $task->assignments()->whereIn('status', ['pending', 'blocked'])->update([
+                    'status' => 'in_progress',
+                    'acceptance_status' => 'accepted',
+                ]);
+            } elseif ($status === 'pending') {
+                $task->assignments()->whereIn('status', ['blocked'])->update([
+                    'status' => 'pending',
+                ]);
+            }
+        }
+
+        if ($previous !== $status) {
+            $this->logTaskActivity(
+                $task,
+                Auth::user()->name . ' changed status from ' . $this->statusLabel($previous) . ' to ' . $this->statusLabel($status)
+                    . ($status === 'blocked' && $task->blocked_reason ? ': ' . $task->blocked_reason : '')
+            );
+        }
+
+        return back()->with('success', 'Task status updated.');
+    }
+
+    private function applyStatusFilter($query, ?string $status): void
+    {
+        if (!$status) {
+            return;
+        }
+
+        if ($status === 'blocked') {
+            $query->where(function ($q) {
+                $q->where('status', 'blocked')->orWhere('is_blocked', true);
+            });
+            return;
+        }
+
+        $query->where('status', $status)->where(function ($q) {
+            $q->where('is_blocked', false)->orWhereNull('is_blocked');
+        });
+    }
+
+    private function statusLabel(?string $status): string
+    {
+        return match ($status) {
+            'in_progress' => 'Progress',
+            'completed' => 'Completed',
+            'cancelled' => 'Cancelled',
+            'blocked' => 'Blocked',
+            default => 'Pending',
+        };
+    }
+
+    private function logTaskActivity(Task $task, string $text, ?array $attachments = null): void
+    {
+        $user = Auth::user();
+        $task->updates()->create([
+            'employee_id' => $user?->employee_id,
+            'update_text' => $text,
+            'attachments' => $attachments,
+            'update_date' => now(),
+        ]);
+    }
+
+    private function rollUpTaskStatus(Task $task): void
+    {
+        $task->refresh();
+        if ($task->is_blocked || $task->status === 'blocked') {
+            return;
+        }
+
+        $statuses = $task->assignments()->pluck('status');
+        if ($statuses->isEmpty()) {
+            return;
+        }
+
+        $active = $statuses->reject(fn ($status) => $status === 'cancelled');
+        if ($active->isEmpty()) {
+            $next = 'cancelled';
+        } elseif ($active->every(fn ($status) => $status === 'completed')) {
+            $next = 'completed';
+        } elseif ($active->contains(fn ($status) => in_array($status, ['in_progress', 'completed', 'blocked'], true))) {
+            $next = 'in_progress';
+        } else {
+            $next = 'pending';
+        }
+
+        $task->update([
+            'status' => $next,
+            'is_blocked' => false,
+            'blocked_reason' => null,
+        ]);
     }
 }

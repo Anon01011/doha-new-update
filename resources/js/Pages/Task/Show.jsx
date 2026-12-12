@@ -37,17 +37,36 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
         return 'bg-sky-500 text-white';
     };
 
+    const displayStatus = (task.is_blocked || task.status === 'blocked') ? 'blocked' : (task.status || 'pending');
+    const canChangeStatus = !isViewer && (isLead || !!activeAssignment);
+
     const getStatusColor = (status) => {
         const s = status?.toLowerCase() || '';
         if (s === 'completed') return 'bg-emerald-500 text-white';
         if (s === 'in_progress') return 'bg-indigo-500 text-white';
         if (s === 'cancelled') return 'bg-slate-500 text-white';
+        if (s === 'blocked') return 'bg-rose-500 text-white';
         return 'bg-amber-500 text-white';
     };
 
     const formatStatus = (s) => {
-        if (!s) return 'Pending';
-        return s.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const labels = {
+            pending: 'Pending',
+            in_progress: 'Progress',
+            completed: 'Completed',
+            cancelled: 'Cancelled',
+            blocked: 'Blocked',
+        };
+        return labels[(s || 'pending').toLowerCase()] || 'Pending';
+    };
+
+    const changeStatus = (status) => {
+        if (status === displayStatus) return;
+        if (status === 'blocked') {
+            setShowBlockingModal(true);
+            return;
+        }
+        router.post(route('tasks.update-status', task.id), { status }, { preserveScroll: true });
     };
 
     const handleAction = (route_name, params = {}) => {
@@ -68,12 +87,28 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
 
     // Combine comments and other events for a unified feed
     const activityFeed = useMemo(() => {
-        const items = [
-            ...(task.comments || []).map(c => ({ ...c, type: 'comment' })),
-            ...(task.assignments?.flatMap(a => (a.timers || []).map(t => ({ ...t, type: 'timer', employee: a.employee }))) || [])
-        ];
-        return items.sort((a, b) => new Date(b.created_at || b.start_time) - new Date(a.created_at || a.start_time));
-    }, [task.comments, task.assignments]);
+        const comments = (task.comments || []).map(c => ({
+            ...c,
+            type: 'comment',
+            at: c.created_at,
+        }));
+        const updates = (task.updates || []).map(u => ({
+            ...u,
+            type: 'update',
+            comment: u.update_text,
+            at: u.update_date || u.created_at,
+            user: u.employee ? { name: u.employee.name, image: u.employee.employee_image } : null,
+            file_path: u.attachments?.[0]?.path || null,
+            file_name: u.attachments?.[0]?.name || null,
+        }));
+        const timers = task.assignments?.flatMap(a => (a.timers || []).map(t => ({
+            ...t,
+            type: 'timer',
+            employee: a.employee,
+            at: t.start_time || t.created_at,
+        }))) || [];
+        return [...comments, ...updates, ...timers].sort((a, b) => new Date(b.at) - new Date(a.at));
+    }, [task.comments, task.updates, task.assignments]);
 
     return (
         <AuthenticatedLayout>
@@ -167,8 +202,8 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                                             {activityFeed.map((item, idx) => (
                                                 <div key={idx} className="flex gap-3 relative">
                                                     {idx !== activityFeed.length - 1 && <div className="absolute left-4 top-10 bottom-0 w-[1px] bg-slate-100"></div>}
-                                                    <div className={`w-8 h-8 rounded-lg flex-shrink-0 flex items-center justify-center shadow-sm z-10 overflow-hidden ${item.type === 'comment' ? 'bg-primary/10 text-primary' : 'bg-emerald-50 text-emerald-600'}`}>
-                                                        {item.type === 'comment' ? (
+                                                    <div className={`w-8 h-8 rounded-lg flex-shrink-0 flex items-center justify-center shadow-sm z-10 overflow-hidden ${item.type === 'timer' ? 'bg-emerald-50 text-emerald-600' : 'bg-primary/10 text-primary'}`}>
+                                                        {item.type !== 'timer' ? (
                                                             item.user?.image ? (
                                                                 <img src={`/storage/${item.user.image}`} alt={item.user.name} className="w-full h-full object-cover" />
                                                             ) : (
@@ -187,13 +222,13 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                                                             <span className="text-sm font-normal text-slate-900">{item.user?.name || item.employee?.name}</span>
                                                             <span className="text-[10px] font-normal text-slate-400">{formatDateTime(item.created_at || item.start_time)}</span>
                                                         </div>
-                                                        {item.type === 'comment' ? (
+                                                        {item.type === 'comment' || item.type === 'update' ? (
                                                             <div className="bg-slate-50 border border-slate-100 rounded-lg p-3">
-                                                                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{item.comment}</p>
+                                                                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{item.comment || item.update_text}</p>
                                                                 {item.file_path && (
                                                                     <a href={`/storage/${item.file_path}`} target="_blank" className="mt-3 flex items-center gap-2 p-2 bg-white rounded-lg border border-slate-200 group hover:border-primary transition-all">
                                                                         <FaPaperclip size={10} className="text-primary" />
-                                                                        <span className="text-xs font-normal text-slate-500 group-hover:text-primary truncate">{item.file_name}</span>
+                                                                        <span className="text-xs font-normal text-slate-500 group-hover:text-primary truncate">{item.file_name || 'Attachment'}</span>
                                                                     </a>
                                                                 )}
                                                             </div>
@@ -217,12 +252,16 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                                         {!isViewer && (
                                             <form onSubmit={(e) => {
                                                 e.preventDefault();
-                                                const formData = new FormData();
-                                                formData.append('comment', data.comment);
-                                                if (data.file) formData.append('file', data.file);
-                                                router.post(route('tasks.add-comment', task.id), formData, {
+                                                if (!data.comment?.trim() && !data.file) return;
+                                                router.post(route('tasks.add-comment', task.id), {
+                                                    comment: data.comment || '',
+                                                    file: data.file,
+                                                }, {
+                                                    forceFormData: true,
+                                                    preserveScroll: true,
                                                     onSuccess: () => {
-                                                        setData({ ...data, comment: '', file: null });
+                                                        setData('comment', '');
+                                                        setData('file', null);
                                                         reset('comment', 'file');
                                                     },
                                                 });
@@ -230,9 +269,8 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                                                 <textarea
                                                     value={data.comment}
                                                     onChange={e => setData('comment', e.target.value)}
-                                                    placeholder="Write a comment or update status..."
+                                                    placeholder="Write a comment or attach a file..."
                                                     className="w-full bg-transparent border-none focus:ring-0 p-0 text-sm placeholder-slate-400 min-h-[60px] resize-none"
-                                                    required
                                                 ></textarea>
                                                 <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-200">
                                                     <div className="flex items-center gap-3">
@@ -244,7 +282,7 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                                                     </div>
                                                     <button
                                                         type="submit"
-                                                        disabled={processing || !data.comment}
+                                                        disabled={processing || (!data.comment?.trim() && !data.file)}
                                                         className="bg-primary text-white px-4 py-2 rounded-lg text-xs font-normal hover:brightness-110 transition-all flex items-center gap-2"
                                                     >
                                                         <FaPaperPlane size={10} /> Send Comment
@@ -318,10 +356,27 @@ export default function Show({ task, userRole = 'employee', projectMemberRole = 
                         <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-5 space-y-5 sticky top-4">
                             <div>
                                 <h3 className="text-xs font-normal text-slate-500 uppercase tracking-normal mb-3">Status</h3>
-                                <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-100">
-                                    <div className={`w-2.5 h-2.5 rounded-full ${getStatusColor(task.status)}`}></div>
-                                    <span className="text-sm font-normal text-slate-800">{formatStatus(task.status)}</span>
-                                </div>
+                                {canChangeStatus ? (
+                                    <select
+                                        value={displayStatus}
+                                        onChange={(e) => changeStatus(e.target.value)}
+                                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-primary"
+                                    >
+                                        <option value="pending">Pending</option>
+                                        <option value="in_progress">Progress</option>
+                                        <option value="completed">Completed</option>
+                                        <option value="cancelled">Cancelled</option>
+                                        <option value="blocked">Blocked</option>
+                                    </select>
+                                ) : (
+                                    <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-100">
+                                        <div className={`w-2.5 h-2.5 rounded-full ${getStatusColor(displayStatus)}`}></div>
+                                        <span className="text-sm font-normal text-slate-800">{formatStatus(displayStatus)}</span>
+                                    </div>
+                                )}
+                                {displayStatus === 'blocked' && task.blocked_reason && (
+                                    <p className="mt-2 text-xs text-rose-600">{task.blocked_reason}</p>
+                                )}
                             </div>
 
                             {userRole === 'employee' && activeAssignment && (

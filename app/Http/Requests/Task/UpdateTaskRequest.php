@@ -51,7 +51,7 @@ class UpdateTaskRequest extends FormRequest
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
             'priority' => 'required|in:low,medium,high,urgent',
-            'status' => 'required|in:pending,in_progress,completed,cancelled',
+            'status' => 'required|in:pending,in_progress,completed,cancelled,blocked',
             'due_date' => 'required|date',
             'estimated_hours' => 'nullable|numeric',
             'category' => 'nullable|string|max:255',

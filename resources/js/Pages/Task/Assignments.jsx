@@ -11,12 +11,19 @@ export default function Assignments({ assignments, taskId, status }) {
         if (s === 'in_progress') return 'bg-indigo-100 text-indigo-700 border-indigo-200';
         if (s === 'pending') return 'bg-amber-100 text-amber-700 border-amber-200';
         if (s === 'cancelled') return 'bg-rose-100 text-rose-700 border-rose-200';
+        if (s === 'blocked') return 'bg-rose-100 text-rose-800 border-rose-300';
         return 'bg-slate-100 text-slate-700 border-slate-200';
     };
 
     const formatStatus = (s) => {
-        if (!s) return 'Pending';
-        return s.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const labels = {
+            pending: 'Pending',
+            in_progress: 'Progress',
+            completed: 'Completed',
+            cancelled: 'Cancelled',
+            blocked: 'Blocked',
+        };
+        return labels[(s || 'pending').toLowerCase()] || 'Pending';
     };
 
     return (
@@ -51,9 +58,10 @@ export default function Assignments({ assignments, taskId, status }) {
                     {[
                         { label: 'All Statuses', value: null },
                         { label: 'Pending', value: 'pending' },
-                        { label: 'In Progress', value: 'in_progress' },
+                        { label: 'Progress', value: 'in_progress' },
                         { label: 'Completed', value: 'completed' },
-                        { label: 'Cancelled', value: 'cancelled' }
+                        { label: 'Cancelled', value: 'cancelled' },
+                        { label: 'Blocked', value: 'blocked' }
                     ].map((tab) => (
                         <Link
                             key={tab.label}

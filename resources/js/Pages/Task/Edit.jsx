@@ -10,7 +10,7 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
         title:                task.title || '',
         description:          task.description || '',
         priority:             task.priority || 'medium',
-        status:               task.status || 'pending',
+        status:               task.is_blocked ? 'blocked' : (task.status || 'pending'),
         due_date:             toInputDate(task.due_date),
         estimated_hours:      task.estimated_hours || '',
         category:             task.category || '',
@@ -173,14 +173,23 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
                                 <label className="block text-sm font-normal text-slate-600">Status <span className="text-rose-500">*</span></label>
                                 <select
                                     value={data.status}
-                                    onChange={e => setData('status', e.target.value)}
+                                    onChange={e => {
+                                        const status = e.target.value;
+                                        setData({
+                                            ...data,
+                                            status,
+                                            is_blocked: status === 'blocked',
+                                            blocked_reason: status === 'blocked' ? data.blocked_reason : '',
+                                        });
+                                    }}
                                     className={selectClass('status')}
                                     required
                                 >
                                     <option value="pending">Pending</option>
-                                    <option value="in_progress">In Progress</option>
+                                    <option value="in_progress">Progress</option>
                                     <option value="completed">Completed</option>
                                     <option value="cancelled">Cancelled</option>
+                                    <option value="blocked">Blocked</option>
                                 </select>
                             </div>
 

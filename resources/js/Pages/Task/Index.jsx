@@ -37,12 +37,19 @@ export default function Index({ tasks, projects, status, priority, projectId, se
             if (v === 'completed') return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
             if (v === 'in_progress') return 'bg-sky-50 text-sky-700 border border-sky-200';
             if (v === 'cancelled') return 'bg-slate-50 text-slate-500 border border-slate-200';
+            if (v === 'blocked') return 'bg-rose-50 text-rose-700 border border-rose-200';
             return 'bg-amber-50 text-amber-700 border border-amber-200';
         };
 
         const formatStatus = (s) => {
-            if (!s) return 'Pending';
-            return s.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+            const labels = {
+                pending: 'Pending',
+                in_progress: 'Progress',
+                completed: 'Completed',
+                cancelled: 'Cancelled',
+                blocked: 'Blocked',
+            };
+            return labels[(s || 'pending').toLowerCase()] || 'Pending';
         };
 
         const [confirmingDeletion, setConfirmingDeletion] = useState(false);
@@ -104,9 +111,10 @@ export default function Index({ tasks, projects, status, priority, projectId, se
                                     >
                                         <option value="">All Statuses</option>
                                         <option value="pending">Pending</option>
-                                        <option value="in_progress">In Progress</option>
+                                        <option value="in_progress">Progress</option>
                                         <option value="completed">Completed</option>
                                         <option value="cancelled">Cancelled</option>
+                                        <option value="blocked">Blocked</option>
                                     </select>
                                     <select
                                         value={priority || ''}
@@ -181,8 +189,8 @@ export default function Index({ tasks, projects, status, priority, projectId, se
                                                     </span>
                                                 </td>
                                                 <td className="px-4 py-3 whitespace-nowrap">
-                                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-normal ${getStatusColor(task.status)}`}>
-                                                        {formatStatus(task.status)}
+                                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-normal ${getStatusColor(task.is_blocked ? 'blocked' : task.status)}`}>
+                                                        {formatStatus(task.is_blocked ? 'blocked' : task.status)}
                                                     </span>
                                                 </td>
                                                 <td className="px-4 py-3 whitespace-nowrap text-sm text-slate-500">

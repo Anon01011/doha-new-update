@@ -323,6 +323,7 @@ Route::middleware('auth')->group(function () {
     Route::get('my-tasks', [\App\Http\Controllers\TaskController::class, 'myTasks'])->name('my_tasks');
     Route::post('tasks/{task}/accept', [\App\Http\Controllers\TaskController::class, 'acceptTask'])->name('tasks.accept');
     Route::post('tasks/{task}/reject', [\App\Http\Controllers\TaskController::class, 'rejectTask'])->name('tasks.reject');
+    Route::post('tasks/{task}/status', [\App\Http\Controllers\TaskController::class, 'updateStatus'])->name('tasks.update-status');
     Route::post('tasks/{task}/update-progress', [\App\Http\Controllers\TaskController::class, 'updateProgress'])->name('tasks.update-progress');
     Route::post('tasks/{task}/complete', [\App\Http\Controllers\TaskController::class, 'completeTask'])->name('tasks.complete');
     Route::post('tasks/{task}/block', [\App\Http\Controllers\TaskController::class, 'blockTask'])->name('tasks.block');

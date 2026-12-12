@@ -11,6 +11,8 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
         title: '',
         description: '',
         priority: settings?.default_priority || 'medium',
+        status: 'pending',
+        blocked_reason: '',
         due_date: '',
         estimated_hours: '',
         category: '',
@@ -244,6 +246,34 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                                 </div>
                                 <h3 className="text-sm font-normal text-slate-800">Priority & Deadline</h3>
                             </div>
+
+                            <div className="space-y-1">
+                                <label className="block text-sm font-normal text-slate-600">Status <span className="text-rose-500">*</span></label>
+                                <select
+                                    value={data.status}
+                                    onChange={e => setData('status', e.target.value)}
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-primary transition-all cursor-pointer"
+                                    required
+                                >
+                                    <option value="pending">Pending</option>
+                                    <option value="in_progress">Progress</option>
+                                    <option value="completed">Completed</option>
+                                    <option value="cancelled">Cancelled</option>
+                                    <option value="blocked">Blocked</option>
+                                </select>
+                            </div>
+
+                            {data.status === 'blocked' && (
+                                <div className="space-y-1">
+                                    <label className="block text-sm font-normal text-slate-600">Blocked reason</label>
+                                    <textarea
+                                        value={data.blocked_reason}
+                                        onChange={e => setData('blocked_reason', e.target.value)}
+                                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-primary min-h-[70px]"
+                                        placeholder="Why is this task blocked?"
+                                    />
+                                </div>
+                            )}
 
                             <div className="space-y-1">
                                 <label className="block text-sm font-normal text-slate-600">Priority <span className="text-rose-500">*</span></label>

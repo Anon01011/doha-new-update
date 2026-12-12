@@ -30,12 +30,19 @@ export default function MyTasks({ tasks, status, priority }) {
         if (s === 'completed') return 'bg-emerald-500 text-white';
         if (s === 'in_progress') return 'bg-indigo-500 text-white';
         if (s === 'cancelled') return 'bg-slate-500 text-white';
+        if (s === 'blocked') return 'bg-rose-500 text-white';
         return 'bg-amber-500 text-white';
     };
 
     const formatStatus = (s) => {
-        if (!s) return 'Pending';
-        return s.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const labels = {
+            pending: 'Pending',
+            in_progress: 'Progress',
+            completed: 'Completed',
+            cancelled: 'Cancelled',
+            blocked: 'Blocked',
+        };
+        return labels[(s || 'pending').toLowerCase()] || 'Pending';
     };
 
     return (
@@ -60,9 +67,10 @@ export default function MyTasks({ tasks, status, priority }) {
                             >
                                 <option value="">All Statuses</option>
                                 <option value="pending">Pending</option>
-                                <option value="in_progress">In Progress</option>
+                                <option value="in_progress">Progress</option>
                                 <option value="completed">Completed</option>
                                 <option value="cancelled">Cancelled</option>
+                                <option value="blocked">Blocked</option>
                             </select>
                         </div>
                         <select

@@ -41,7 +41,15 @@ class TaskAssignmentController extends Controller
             });
         }
 
-        $assignments = $query->latest()->paginate(10);
+        if ($taskId) {
+            $query->where('task_id', $taskId);
+        }
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+
+        $assignments = $query->latest()->paginate(10)->withQueryString();
 
         return Inertia::render('Task/Assignments', [
             'assignments' => $assignments,
@@ -193,7 +201,7 @@ class TaskAssignmentController extends Controller
     public function update(Request $request, TaskAssignment $assignment)
     {
         $validated = $request->validate([
-            'status' => 'required|in:pending,in_progress,completed,cancelled',
+            'status' => 'required|in:pending,in_progress,completed,cancelled,blocked',
             'progress_percentage' => 'nullable|integer|min:0|max:100',
             'remarks' => 'nullable|string|max:2000',
         ]);
@@ -221,6 +229,34 @@ class TaskAssignmentController extends Controller
         }
 
         $assignment->update($validated);
+        $assignment->loadMissing('task');
+
+        if ($assignment->task) {
+            $task = $assignment->task;
+            if ($validated['status'] === 'blocked') {
+                $task->update([
+                    'status' => 'blocked',
+                    'is_blocked' => true,
+                ]);
+            } elseif (!$task->is_blocked) {
+                $statuses = $task->assignments()->pluck('status');
+                $active = $statuses->reject(fn ($item) => $item === 'cancelled');
+                if ($active->isEmpty()) {
+                    $next = 'cancelled';
+                } elseif ($active->every(fn ($item) => $item === 'completed')) {
+                    $next = 'completed';
+                } elseif ($active->contains(fn ($item) => in_array($item, ['in_progress', 'completed', 'blocked'], true))) {
+                    $next = 'in_progress';
+                } else {
+                    $next = 'pending';
+                }
+                $task->update([
+                    'status' => $next,
+                    'is_blocked' => false,
+                    'blocked_reason' => null,
+                ]);
+            }
+        }
 
         return redirect()->back()->with('success', 'Assignment updated successfully!');
     }
