@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Company;
 use App\Models\Employee;
+use App\Models\LeaveRequest;
 use App\Models\ShiftRoster;
 use Carbon\Carbon;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -21,8 +22,16 @@ class ShiftRosterExportService
      */
     public static function exportWeek(Company $company, Carbon $weekStart, ?int $departmentId = null): BinaryFileResponse
     {
+        $normalizedWeekStart = $weekStart->copy()->startOfWeek(Carbon::MONDAY);
+
         // Get all employees for this company, filtered by department if specified
-        $employeesQuery = Employee::where('company_id', $company->id)->orderBy('name');
+        $employeesQuery = Employee::withoutGlobalScope('company')
+            ->with([
+                'weeklyOffs:id,employee_id,weekly_off_day,effective_date',
+                'company:id,name,weekly_off_days',
+            ])
+            ->where('company_id', $company->id)
+            ->orderBy('name');
 
         if ($departmentId) {
             $employeesQuery->where('department_id', $departmentId);
@@ -31,9 +40,10 @@ class ShiftRosterExportService
         $employees = $employeesQuery->get();
 
         // Get rosters for the week, filtered by department employees
-        $rosterQuery = ShiftRoster::with(['employee'])
+        $rosterQuery = ShiftRoster::withoutGlobalScope('company')
+            ->with(['employee'])
             ->where('company_id', $company->id)
-            ->where('week_start', $weekStart->format('Y-m-d'));
+            ->where('week_start', $normalizedWeekStart->format('Y-m-d'));
 
         if ($departmentId) {
             $rosterQuery->whereIn('employee_id', $employees->pluck('id'));
@@ -41,16 +51,39 @@ class ShiftRosterExportService
 
         $rosters = $rosterQuery->get()->groupBy('employee_id');
 
-        // Generate days of the week
+        // Generate 7 days of the week (Monday -> Sunday)
         $days = [];
         for ($i = 0; $i < 7; $i++) {
-            $date = $weekStart->copy()->addDays($i);
+            $date = $normalizedWeekStart->copy()->addDays($i);
             $days[] = [
                 'date' => $date->format('Y-m-d'),
                 'day' => $date->format('l'),
                 'label' => $date->format('D, M d'),
             ];
         }
+
+        $employeeIds = $employees->pluck('id')->all();
+
+        // Resolve live 4-tier weekly offs for these employees across this week
+        $weeklyOffService = app(WeeklyOffService::class);
+        $weeklyOffMap = $weeklyOffService->buildWeeklyOffMap($employees, $normalizedWeekStart);
+
+        // Load approved leave requests overlapping this week
+        $approvedLeaves = LeaveRequest::with('leaveType:id,name')
+            ->whereIn('employee_id', $employeeIds)
+            ->where('status', 'approved')
+            ->where(function ($q) use ($days) {
+                $startDate = $days[0]['date'];
+                $endDate = $days[6]['date'];
+                $q->whereBetween('start_date', [$startDate, $endDate])
+                    ->orWhereBetween('end_date', [$startDate, $endDate])
+                    ->orWhere(function ($sub) use ($startDate, $endDate) {
+                        $sub->where('start_date', '<=', $startDate)
+                            ->where('end_date', '>=', $endDate);
+                    });
+            })
+            ->get()
+            ->groupBy('employee_id');
 
         // Create Excel file using PhpSpreadsheet
         $spreadsheet = new Spreadsheet();
@@ -72,7 +105,7 @@ class ShiftRosterExportService
         $sheet->getRowDimension(1)->setRowHeight(30);
 
         // Week Info Row
-        $weekInfo = 'Week: ' . $weekStart->format('M d, Y') . ' - ' . $weekStart->copy()->addDays(6)->format('M d, Y');
+        $weekInfo = 'Week: ' . $normalizedWeekStart->format('M d, Y') . ' - ' . $normalizedWeekStart->copy()->addDays(6)->format('M d, Y');
         $sheet->setCellValue('A2', $weekInfo);
         $sheet->mergeCells('A2:J2');
         $sheet->getStyle('A2')->getFont()->setBold(true)->setSize(12);
@@ -108,6 +141,7 @@ class ShiftRosterExportService
         $row = $headerRow + 1;
         foreach ($employees as $employee) {
             $employeeRosters = $rosters->get($employee->id, collect());
+            $employeeLeaves = $approvedLeaves->get($employee->id, collect());
 
             // Employee ID
             $sheet->setCellValue('A' . $row, $employee->employee_code ?? $employee->id);
@@ -118,11 +152,40 @@ class ShiftRosterExportService
             // Designation
             $sheet->setCellValue('C' . $row, $employee->designation ?? '-');
 
-            // Shift times for each day
+            // Shift times for each day (Live Leave -> Live 4-Tier Weekly Off -> ShiftRoster -> Unassigned)
             $col = 'D';
             foreach ($days as $day) {
+                $dateStr = $day['date'];
+                $matchingLeave = $employeeLeaves->first(function ($leave) use ($dateStr) {
+                    $s = is_string($leave->start_date) ? substr($leave->start_date, 0, 10) : $leave->start_date->toDateString();
+                    $e = is_string($leave->end_date) ? substr($leave->end_date, 0, 10) : $leave->end_date->toDateString();
+                    return $dateStr >= $s && $dateStr <= $e;
+                });
+
+                $isWeeklyOff = !$matchingLeave && $weeklyOffService->isWeeklyOffFromMap($employee->id, $dateStr, $weeklyOffMap);
                 $roster = $employeeRosters->firstWhere('day', $day['day']);
-                if ($roster) {
+
+                if ($matchingLeave) {
+                    $leaveName = $matchingLeave->leaveType?->name ?? 'Leave';
+                    $sheet->setCellValue($col . $row, "On Leave\n(" . $leaveName . ")");
+                    $sheet->getStyle($col . $row)->getFill()
+                        ->setFillType(Fill::FILL_SOLID)
+                        ->getStartColor()->setARGB('FFFCE8E6');
+                    $sheet->getStyle($col . $row)->getFont()->setBold(true)->getColor()->setARGB('FF9F1239');
+                    $sheet->getStyle($col . $row)->getAlignment()
+                        ->setWrapText(true)
+                        ->setHorizontal(Alignment::HORIZONTAL_CENTER)
+                        ->setVertical(Alignment::VERTICAL_CENTER);
+                } elseif ($isWeeklyOff) {
+                    $sheet->setCellValue($col . $row, 'Weekly Off');
+                    $sheet->getStyle($col . $row)->getFill()
+                        ->setFillType(Fill::FILL_SOLID)
+                        ->getStartColor()->setARGB('FFFFF2CC');
+                    $sheet->getStyle($col . $row)->getFont()->setBold(true)->getColor()->setARGB('FF92400E');
+                    $sheet->getStyle($col . $row)->getAlignment()
+                        ->setHorizontal(Alignment::HORIZONTAL_CENTER)
+                        ->setVertical(Alignment::VERTICAL_CENTER);
+                } elseif ($roster && strcasecmp(trim((string) $roster->shift_time), 'Weekly Off') !== 0 && strcasecmp(trim((string) $roster->shift_type), 'Weekly Off') !== 0) {
                     $cellValue = $roster->shift_time;
                     if ($roster->shift_type) {
                         $cellValue .= "\n(" . $roster->shift_type . ")";
@@ -176,7 +239,7 @@ class ShiftRosterExportService
         }
 
         // Add borders to all data
-        $lastRow = $row - 1;
+        $lastRow = max($headerRow, $row - 1);
         $sheet->getStyle('A4:J' . $lastRow)->getBorders()->getAllBorders()
             ->setBorderStyle(Border::BORDER_THIN)
             ->getColor()->setARGB('FF000000');
@@ -187,8 +250,10 @@ class ShiftRosterExportService
             ->setVertical(Alignment::VERTICAL_CENTER);
 
         // Left align employee names
-        $sheet->getStyle('B' . ($headerRow + 1) . ':B' . $lastRow)->getAlignment()
-            ->setHorizontal(Alignment::HORIZONTAL_LEFT);
+        if ($lastRow > $headerRow) {
+            $sheet->getStyle('B' . ($headerRow + 1) . ':B' . $lastRow)->getAlignment()
+                ->setHorizontal(Alignment::HORIZONTAL_LEFT);
+        }
 
         // Add legend
         $legendRow = $lastRow + 2;
@@ -211,8 +276,18 @@ class ShiftRosterExportService
             ->setFillType(Fill::FILL_SOLID)
             ->getStartColor()->setARGB('FFD9E1F2');
 
+        $sheet->setCellValue('D' . $legendRow, 'Weekly Off');
+        $sheet->getStyle('D' . $legendRow)->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()->setARGB('FFFFF2CC');
+
+        $sheet->setCellValue('E' . $legendRow, 'On Leave');
+        $sheet->getStyle('E' . $legendRow)->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()->setARGB('FFFCE8E6');
+
         // Generate filename
-        $filename = 'Roster_' . $company->name . '_' . $weekStart->format('Y-m-d') . '.xlsx';
+        $filename = 'Roster_' . $company->name . '_' . $normalizedWeekStart->format('Y-m-d') . '.xlsx';
         $filename = preg_replace('/[^A-Za-z0-9_\-.]/', '_', $filename);
 
         // Save to temporary file
@@ -223,6 +298,7 @@ class ShiftRosterExportService
         // Return file download
         return response()->download($tempFile, $filename, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
         ])->deleteFileAfterSend(true);
     }
 }

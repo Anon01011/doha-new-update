@@ -1791,7 +1791,19 @@ class ShiftRosterController extends Controller
     {
         try {
             $user = auth()->user();
-            if (!$user->isAdmin() && !$user->hasPermission('view-shift-rosters') && !$user->hasPermission('manage-shift-rosters') && !$user->hasPermission('view-rosters') && !$user->hasPermission('manage-rosters')) {
+            $canExportRoster = $user->isAdmin()
+                || $user->isHR()
+                || $user->isManager()
+                || $user->hasRole('shift-manager')
+                || $user->hasPermission('view-shift-rosters')
+                || $user->hasPermission('manage-shift-rosters')
+                || $user->hasPermission('view-rosters')
+                || $user->hasPermission('manage-rosters')
+                || $user->hasPermission('approve-shift-rosters')
+                || $user->hasPermission('create-shift-rosters')
+                || $user->hasPermission('edit-shift-rosters');
+
+            if (!$canExportRoster) {
                 abort(403, 'Unauthorized.');
             }
 
@@ -1805,8 +1817,9 @@ class ShiftRosterController extends Controller
                 abort(403, 'Unauthorized access to another branch.');
             }
 
-            $weekStart = Carbon::parse($data['week_start']);
-            $company = Company::findOrFail($data['company_id']);
+            // Always normalize to Monday so queries match ShiftRoster::week_start storage
+            $weekStart = Carbon::parse($data['week_start'])->startOfWeek(Carbon::MONDAY);
+            $company = Company::withoutGlobalScope('company')->findOrFail($data['company_id']);
             $departmentId = $request->filled('department_id') ? (int) $request->department_id : null;
 
             return \App\Services\ShiftRosterExportService::exportWeek($company, $weekStart, $departmentId);

@@ -446,7 +446,12 @@ export default function Index({ branches = [], employees, attendances = [], rost
                                         Download Employee Template (with staff)
                                     </a>
                                     <a
-                                        href={route('employee-attendances.template', { company_id: selectedBranch, week_start: weekStart, export_data: true })}
+                                        href={route('employee-attendances.template', {
+                                            company_id: selectedBranch,
+                                            week_start: weekStart,
+                                            export_data: true,
+                                            ...(search ? { search } : {})
+                                        })}
                                         className="text-[11px] font-normal text-primary hover:underline underline-offset-4 font-semibold"
                                     >
                                         Export Current Week Attendance

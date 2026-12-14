@@ -542,7 +542,8 @@ export default function Index({
     };
 
     const handleExport = () => {
-        if (!selectedCompany) {
+        const exportCompanyId = selectedCompany || (companies.length === 1 ? companies[0].id : '');
+        if (!exportCompanyId) {
             setConfirmingAction({
                 show: true,
                 title: 'Branch Required',
@@ -554,6 +555,19 @@ export default function Index({
             });
             return;
         }
+
+        const baseDateStr = viewMode === 'month'
+            ? formatDate(new Date(monthYear.year, monthYear.month, 1))
+            : viewMode === 'custom'
+                ? customStart
+                : weekStart;
+        const refDate = new Date(baseDateStr + 'T00:00:00');
+        const dayIdx = refDate.getDay();
+        const diff = refDate.getDate() - dayIdx + (dayIdx === 0 ? -6 : 1);
+        const mondayDate = new Date(refDate);
+        mondayDate.setDate(diff);
+        const exportWeekStart = formatDate(mondayDate);
+
         let baseUrl = '/shift-rosters/export-week';
         try {
             if (typeof route === 'function') {
@@ -567,11 +581,11 @@ export default function Index({
             baseUrl = '/shift-rosters/export-week';
         }
 
-        let url = `${baseUrl}?week_start=${encodeURIComponent(weekStart)}&company_id=${encodeURIComponent(selectedCompany)}`;
+        let url = `${baseUrl}?week_start=${encodeURIComponent(exportWeekStart)}&company_id=${encodeURIComponent(exportCompanyId)}&_t=${Date.now()}`;
         if (selectedDepartment) {
             url += `&department_id=${encodeURIComponent(selectedDepartment)}`;
         }
-        window.location.href = url;
+        window.location.assign(url);
     };
 
     const handleSendEmails = () => {
@@ -940,6 +954,7 @@ export default function Index({
                             {!isEmployee && (
                                 <div className="relative z-50 group" ref={toolkitRef}>
                                     <button
+                                        type="button"
                                         onClick={() => setShowAdvancedActions(!showAdvancedActions)}
                                         className="px-5 py-2.5 bg-gray-50 text-gray-600 rounded-lg font-normal text-[10px] uppercase tracking-normal hover:bg-white border border-gray-100 hover:border-gray-200 hover:shadow-sm transition-all flex items-center gap-2 group"
                                     >
@@ -1020,12 +1035,13 @@ export default function Index({
                                             Clone Schedule
                                         </button>
                                         <button
+                                            type="button"
                                             onClick={() => {
                                                 setShowAdvancedActions(false);
                                                 handleExport();
                                             }}
-                                            disabled={!selectedCompany && !multiCompanyMode}
-                                            className={`w-full text-left px-3 py-2.5 text-[11px] font-normal uppercase rounded-lg flex items-center gap-3 transition-all group/item ${!selectedCompany ? 'opacity-50 cursor-not-allowed text-gray-400' : 'text-gray-600 hover:bg-emerald-600 hover:text-white'}`}
+                                            disabled={!selectedCompany && companies.length !== 1 && !multiCompanyMode}
+                                            className={`w-full text-left px-3 py-2.5 text-[11px] font-normal uppercase rounded-lg flex items-center gap-3 transition-all group/item ${!selectedCompany && companies.length !== 1 ? 'opacity-50 cursor-not-allowed text-gray-400' : 'text-gray-600 hover:bg-emerald-600 hover:text-white'}`}
                                         >
                                             <div className="p-1.5 bg-emerald-50 group-hover/item:bg-white/20 rounded-md transition-colors">
                                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
@@ -1261,7 +1277,8 @@ export default function Index({
                                                             const roster = rosterMap[`${emp.id}_${day.date}`];
                                                             const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
                                                             const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
-                                                            if (!roster && !isWeeklyOff) return null;
+                                                            const displayRoster = (!isWeeklyOff && roster && (roster.shift_time === 'Weekly Off' || roster.shift_type === 'Weekly Off')) ? null : roster;
+                                                            if (!displayRoster && !isLeave && !isWeeklyOff) return null;
                                                             return (
                                                                 <div key={day.date} className={`flex justify-between items-center p-3 rounded-lg ${isLeave ? 'border border-rose-200 bg-rose-50/70 text-rose-800' : isSelf ? 'bg-white/10' : 'bg-gray-50'} ${isWeeklyOff ? 'border border-amber-200 bg-amber-50/20' : ''}`}>
                                                                     <div className="flex flex-col">
@@ -1276,13 +1293,13 @@ export default function Index({
                                                                             </span>
                                                                         ) : (
                                                                             <span className={`text-xs font-semibold uppercase tracking-wide ${isWeeklyOff ? 'text-amber-700' : (isSelf ? 'text-white' : 'text-indigo-600')}`}>
-                                                                                {isWeeklyOff ? 'Weekly Off' : roster.shift_time}
+                                                                                {isWeeklyOff ? 'Weekly Off' : displayRoster.shift_time}
                                                                             </span>
                                                                         )}
                                                                         {isLeave ? (
                                                                             <p className="text-[9px] font-normal text-rose-500">{roster.notes || 'Approved Leave'}</p>
-                                                                        ) : !isWeeklyOff && roster.shift_type && (
-                                                                            <p className={`text-[9px] font-normal uppercase ${isSelf ? 'text-indigo-100' : 'text-gray-400'}`}>{roster.shift_type}</p>
+                                                                        ) : !isWeeklyOff && displayRoster?.shift_type && (
+                                                                            <p className={`text-[9px] font-normal uppercase ${isSelf ? 'text-indigo-100' : 'text-gray-400'}`}>{displayRoster.shift_type}</p>
                                                                         )}
                                                                     </div>
                                                                 </div>
@@ -1364,6 +1381,7 @@ export default function Index({
                                                                     const isToday = day.date === todayDate;
                                                                     const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
                                                                     const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
+                                                                    const displayRoster = (!isWeeklyOff && roster && (roster.shift_time === 'Weekly Off' || roster.shift_type === 'Weekly Off')) ? null : roster;
 
                                                                     return (
                                                                         <td key={day.date} className={`p-2 transition-all duration-500 ${isLeave ? 'bg-rose-50/25' : isToday ? (isSelf ? 'bg-indigo-100/30' : 'bg-indigo-50/20') : ''}`}>
@@ -1391,49 +1409,49 @@ export default function Index({
                                                                                 <div className="p-2 rounded-lg border border-amber-200 bg-amber-50/70 shadow-sm flex flex-col items-center justify-center h-12 text-center select-none animate-in fade-in duration-300">
                                                                                     <span className="text-[10px] font-bold text-amber-700 tracking-wider uppercase">Weekly Off</span>
                                                                                 </div>
-                                                                            ) : roster ? (
+                                                                            ) : displayRoster ? (
                                                                                 <div className={`p-2 rounded-lg border transition-all duration-500 flex flex-col gap-1 relative group/cell ${isSelf
                                                                                     ? 'bg-white border-indigo-200 shadow-lg shadow-indigo-100/50 ring-2 ring-indigo-50/30 scale-[1.02]'
                                                                                     : 'bg-white border-gray-100 shadow-sm hover:shadow-md hover:border-gray-200 group-hover/row:scale-[0.98] hover:scale-105 hover:!scale-110 hover:z-20'
                                                                                     }`}>
                                                                                     <div className="flex items-center justify-between">
-                                                                                        <span className={`text-xs font-normal tracking-normal leading-none ${isSelf ? 'text-indigo-700' : 'text-gray-800'}`}>{roster.shift_time}</span>
+                                                                                        <span className={`text-xs font-normal tracking-normal leading-none ${isSelf ? 'text-indigo-700' : 'text-gray-800'}`}>{displayRoster.shift_time}</span>
                                                                                         <div className="flex items-center gap-1">
-                                                                                            {roster.status === 'pending' && (
+                                                                                            {displayRoster.status === 'pending' && (
                                                                                                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" title="Pending Approval"></span>
                                                                                             )}
-                                                                                            {roster.status === 'rejected' && (
+                                                                                            {displayRoster.status === 'rejected' && (
                                                                                                 <span className="w-1.5 h-1.5 rounded-full bg-rose-500" title="Rejected"></span>
                                                                                             )}
-                                                                                            <div className={`w-1.5 h-1.5 rounded-full ${roster.shift_type === 'Evening' ? 'bg-amber-400' : (roster.shift_type === 'Morning' ? 'bg-cyan-400' : 'bg-emerald-400')}`}></div>
+                                                                                            <div className={`w-1.5 h-1.5 rounded-full ${displayRoster.shift_type === 'Evening' ? 'bg-amber-400' : (displayRoster.shift_type === 'Morning' ? 'bg-cyan-400' : 'bg-emerald-400')}`}></div>
                                                                                         </div>
                                                                                     </div>
                                                                                     <div className="flex items-center justify-between gap-1">
-                                                                                        <span className="text-[8px] font-normal text-gray-400 uppercase tracking-normal truncate max-w-[90px]">{roster.shift_type || 'General'}</span>
-                                                                                        {roster.status === 'pending' && (
+                                                                                        <span className="text-[8px] font-normal text-gray-400 uppercase tracking-normal truncate max-w-[90px]">{displayRoster.shift_type || 'General'}</span>
+                                                                                        {displayRoster.status === 'pending' && (
                                                                                             <span className="text-[7px] font-semibold text-amber-700 bg-amber-50 px-1 py-0.5 rounded leading-none">pending</span>
                                                                                         )}
-                                                                                        {roster.status === 'rejected' && (
+                                                                                        {displayRoster.status === 'rejected' && (
                                                                                             <span className="text-[7px] font-semibold text-rose-700 bg-rose-50 px-1 py-0.5 rounded leading-none">rejected</span>
                                                                                         )}
                                                                                     </div>
 
                                                                                     {!isEmployee && (
-                                                                                        <button onClick={() => handleOpenEdit(roster, emp, day)} className="absolute -top-2 -right-2 opacity-0 group-hover/cell:opacity-100 p-1.5 bg-primary text-white rounded-lg shadow-lg hover:scale-110 active:scale-95 transition-all z-30">
+                                                                                        <button onClick={() => handleOpenEdit(displayRoster, emp, day)} className="absolute -top-2 -right-2 opacity-0 group-hover/cell:opacity-100 p-1.5 bg-primary text-white rounded-lg shadow-lg hover:scale-110 active:scale-95 transition-all z-30">
                                                                                             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                                                                                         </button>
                                                                                     )}
 
-                                                                                    {roster.notes && (
+                                                                                    {displayRoster.notes && (
                                                                                         <div className="mt-1 pt-1.5 border-t border-gray-50 flex items-center gap-1.5 text-gray-400">
                                                                                             <svg className="w-3 h-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" /></svg>
-                                                                                            <p className="text-[8px] font-normal line-clamp-1 italic">{roster.notes}</p>
+                                                                                            <p className="text-[8px] font-normal line-clamp-1 italic">{displayRoster.notes}</p>
                                                                                         </div>
                                                                                     )}
                                                                                 </div>
                                                                             ) : (
                                                                                 <div
-                                                                                    onClick={() => !isEmployee && handleOpenEdit(null, emp, day)}
+                                                                                    onClick={() => !isEmployee && handleOpenEdit(roster || null, emp, day)}
                                                                                     className={`h-12 border-2 border-dashed border-gray-100 rounded-lg flex flex-col items-center justify-center group/cell cursor-pointer hover:bg-white hover:border-indigo-100 hover:shadow-md hover:shadow-indigo-50/50 transition-all duration-500 ${isSelf ? 'border-indigo-50 bg-indigo-50/30' : ''}`}
                                                                                 >
                                                                                     <div className="p-1.5 bg-gray-50 rounded-lg group-hover/cell:bg-indigo-50 group-hover/cell:scale-110 transition-all">

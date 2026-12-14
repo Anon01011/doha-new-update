@@ -424,8 +424,19 @@ class EmployeeAttendanceController extends Controller
      */
     public function downloadTemplate(Request $request)
     {
+        $includeEmployees = $request->input('include_employees');
+        $companyId = $request->input('company_id');
+        $exportData = $request->boolean('export_data');
+        $weekStart = $request->input('week_start', now()->startOfWeek()->toDateString());
+
         $user = auth()->user();
-        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('import-attendance')) {
+        $canExportOnly = $exportData && (
+            $user->isManager()
+            || $user->hasPermission('view-attendance')
+            || $user->hasPermission('view-employee-attendances')
+            || $user->hasPermission('manage-attendance')
+        );
+        if (!$user->isAdmin() && !$user->isHR() && !$user->hasPermission('import-attendance') && !$canExportOnly) {
             abort(403, 'Unauthorized.');
         }
 
@@ -441,24 +452,19 @@ class EmployeeAttendanceController extends Controller
             'Leave Type'
         ];
 
-        $includeEmployees = $request->input('include_employees');
-        $companyId = $request->input('company_id');
-        $exportData = $request->input('export_data');
-        $weekStart = $request->input('week_start', now()->startOfWeek()->toDateString());
-
         if ($exportData) {
             $filename = "attendance_export_" . $weekStart . "_" . now()->format('YmdHis') . ".csv";
 
             // Get employees
-            $employeesQuery = Employee::with(['weeklyOffs', 'company']);
+            $employeesQuery = Employee::with(['weeklyOffs', 'company', 'department']);
             if ($companyId) {
                 $employeesQuery->where('company_id', $companyId);
             } else {
-                if (!$user->isAdmin() && !$user->isHR() && $user->employee_id) {
+                if (!$user->isAdmin() && !$user->isHR() && $user->employee_id && $user->employee?->company_id) {
                     $employeesQuery->where('company_id', $user->employee->company_id);
                 }
             }
-            if ($request->has('search') && $request->search) {
+            if ($request->filled('search')) {
                 $employeesQuery->where('name', 'like', '%' . $request->search . '%');
             }
             $employees = $employeesQuery->orderBy('name')->get();
@@ -480,9 +486,11 @@ class EmployeeAttendanceController extends Controller
                     return $item->employee_id . '_' . $item->date;
                 });
 
-            // Fetch shift rosters in bulk
+            // Fetch shift rosters in bulk across all overlapping Monday-based roster weeks
+            $minRosterWeek = Carbon::parse($weekDays[0])->startOfWeek(Carbon::MONDAY)->toDateString();
+            $maxRosterWeek = Carbon::parse($weekDays[6])->startOfWeek(Carbon::MONDAY)->toDateString();
             $rosters = ShiftRoster::whereIn('employee_id', $employeeIds)
-                ->where('week_start', $weekStart)
+                ->whereBetween('week_start', [$minRosterWeek, $maxRosterWeek])
                 ->get()
                 ->groupBy('employee_id');
 
@@ -518,7 +526,8 @@ class EmployeeAttendanceController extends Controller
                         $employeeRosters = $rosters->get($employee->id, collect());
                         $roster = $employeeRosters
                             ->filter(function ($r) use ($dayName, $date) {
-                                return $r->day === $dayName && $r->week_start <= $date;
+                                $ws = $r->week_start ? Carbon::parse($r->week_start)->toDateString() : '';
+                                return $r->day === $dayName && $ws !== '' && $ws <= $date;
                             })
                             ->sortByDesc('week_start')
                             ->first();

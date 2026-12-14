@@ -270,4 +270,40 @@ class EmployeeAttendanceTest extends TestCase
 
         unlink($tempFile);
     }
+
+    public function test_manager_can_export_current_week_attendance_and_respects_weekly_off()
+    {
+        $managerRole = Role::firstOrCreate(['slug' => 'manager'], ['name' => 'Manager']);
+        $manager = User::create([
+            'name' => 'Branch Manager',
+            'email' => 'manager_att_export@earthdoha.com',
+            'password' => bcrypt('password'),
+            'role' => 'manager',
+            'company_id' => $this->branch1->id,
+        ]);
+        $manager->roles()->sync([$managerRole->id]);
+        $manager->companies()->sync([$this->branch1->id]);
+
+        // Set Tuesday as weekly off effective 2026-06-29
+        \App\Models\EmployeeWeeklyOff::create([
+            'employee_id' => $this->emp1->id,
+            'weekly_off_day' => 'Tuesday',
+            'effective_date' => '2026-06-29',
+        ]);
+
+        // Test export with non-Monday start date + manager role
+        $response = $this->actingAs($manager)
+            ->get(route('employee-attendances.template', [
+                'company_id' => $this->branch1->id,
+                'week_start' => '2026-06-30', // Tuesday
+                'export_data' => true,
+            ]));
+
+        $response->assertStatus(200);
+        $content = $response->streamedContent();
+        // Tuesday (2026-06-30) is Weekly Off -> absent duration 00:00
+        $this->assertStringContainsString('"Employee One",EMP001,2026-06-30,--,--,00:00,00:00,00:00,--', $content);
+        // Wednesday (2026-07-01) has no attendance record -> absent duration 08:00 (from branch setting)
+        $this->assertStringContainsString('"Employee One",EMP001,2026-07-01,--,--,00:00,08:00,00:00,--', $content);
+    }
 }
