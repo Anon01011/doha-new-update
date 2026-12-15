@@ -1276,7 +1276,8 @@ export default function Index({
                                                         {days.map(day => {
                                                             const roster = rosterMap[`${emp.id}_${day.date}`];
                                                             const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
-                                                            const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
+                                                            const hasExplicitWorkingRoster = Boolean(roster && roster.is_weekly_off === false && roster.shift_time && roster.shift_time !== 'Weekly Off');
+                                                            const isWeeklyOff = !isLeave && !hasExplicitWorkingRoster && ((roster && (roster.is_weekly_off || roster.shift_time === 'Weekly Off')) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
                                                             const displayRoster = (!isWeeklyOff && roster && (roster.shift_time === 'Weekly Off' || roster.shift_type === 'Weekly Off')) ? null : roster;
                                                             if (!displayRoster && !isLeave && !isWeeklyOff) return null;
                                                             return (
@@ -1380,7 +1381,8 @@ export default function Index({
                                                                     const roster = rosterMap[`${emp.id}_${day.date}`];
                                                                     const isToday = day.date === todayDate;
                                                                     const isLeave = Boolean(roster && (roster.shift_type === 'Leave' || roster.shift_time === 'On Leave' || (roster.notes && roster.notes.toLowerCase().includes('approved'))));
-                                                                    const isWeeklyOff = !isLeave && ((roster && roster.is_weekly_off) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
+                                                                    const hasExplicitWorkingRoster = Boolean(roster && roster.is_weekly_off === false && roster.shift_time && roster.shift_time !== 'Weekly Off');
+                                                                    const isWeeklyOff = !isLeave && !hasExplicitWorkingRoster && ((roster && (roster.is_weekly_off || roster.shift_time === 'Weekly Off')) || isEmployeeWeeklyOff(emp, day.date, day.day, appSettings));
                                                                     const displayRoster = (!isWeeklyOff && roster && (roster.shift_time === 'Weekly Off' || roster.shift_type === 'Weekly Off')) ? null : roster;
 
                                                                     return (

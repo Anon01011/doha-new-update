@@ -222,6 +222,7 @@ export default function ShiftTimeClockPickerModal({
     templates = {},
     templateSourceLabel = '',
     onApply,
+    onSetWeeklyOff = null,
 }) {
     const [start24, setStart24] = useState('09:00');
     const [end24, setEnd24] = useState('17:00');
@@ -418,22 +419,38 @@ export default function ShiftTimeClockPickerModal({
                 </div>
 
                 {/* Footer Actions */}
-                <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-all"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleConfirm}
-                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white shadow-md shadow-indigo-600/20 active:scale-95 transition-all"
-                    >
-                        <FiCheck className="w-3.5 h-3.5" />
-                        Apply Shift Time
-                    </button>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                    <div>
+                        {onSetWeeklyOff && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    onSetWeeklyOff();
+                                    if (onClose) onClose();
+                                }}
+                                className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-800 transition-all"
+                            >
+                                Set as Weekly Off
+                            </button>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-all"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleConfirm}
+                            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white shadow-md shadow-indigo-600/20 active:scale-95 transition-all"
+                        >
+                            <FiCheck className="w-3.5 h-3.5" />
+                            Apply Shift Time
+                        </button>
+                    </div>
                 </div>
             </div>
         </Modal>

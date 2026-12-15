@@ -103,72 +103,12 @@ class EmployeeWeeklyOffController extends Controller
             }
         }
 
-        $stats = DB::transaction(function () use ($employeeIds, $selectedDays, $effectiveDate, $mode) {
-            $created = 0;
-            $updated = 0;
-            $removed = 0;
-
-            if ($mode === 'clear_to_default') {
-                $removed = EmployeeWeeklyOff::whereIn('employee_id', $employeeIds)->delete();
-                return compact('created', 'updated', 'removed');
-            }
-
-            if ($mode === 'replace_all') {
-                $removed = EmployeeWeeklyOff::whereIn('employee_id', $employeeIds)->delete();
-                foreach ($employeeIds as $empId) {
-                    foreach ($selectedDays as $day) {
-                        EmployeeWeeklyOff::create([
-                            'employee_id'    => $empId,
-                            'weekly_off_day' => $day,
-                            'effective_date' => $effectiveDate,
-                        ]);
-                        $created++;
-                    }
-                    if ($removed > 0) {
-                        $updated++;
-                    }
-                }
-                return compact('created', 'updated', 'removed');
-            }
-
-            foreach ($employeeIds as $empId) {
-                $existingRows = EmployeeWeeklyOff::where('employee_id', $empId)
-                    ->whereDate('effective_date', $effectiveDate)
-                    ->get();
-
-                $existingDays = $existingRows->pluck('weekly_off_day')->all();
-                $hadRowsOnDate = $existingRows->isNotEmpty();
-
-                // Remove days on this effective_date that are no longer selected
-                $toDeleteIds = $existingRows
-                    ->filter(fn($row) => !in_array($row->weekly_off_day, $selectedDays, true))
-                    ->pluck('id')
-                    ->all();
-                if (!empty($toDeleteIds)) {
-                    $removed += EmployeeWeeklyOff::whereIn('id', $toDeleteIds)->delete();
-                }
-
-                // Add any newly selected days not yet present on this effective_date
-                $empCreated = 0;
-                foreach ($selectedDays as $day) {
-                    if (!in_array($day, $existingDays, true)) {
-                        EmployeeWeeklyOff::create([
-                            'employee_id'    => $empId,
-                            'weekly_off_day' => $day,
-                            'effective_date' => $effectiveDate,
-                        ]);
-                        $created++;
-                        $empCreated++;
-                    }
-                }
-
-                if ($hadRowsOnDate && (!empty($toDeleteIds) || $empCreated === 0 || count($existingDays) > 0)) {
-                    $updated++;
-                }
-            }
-
-            return compact('created', 'updated', 'removed');
-        });
+        $stats = app(WeeklyOffService::class)->applyBulkWeeklyOffs(
+            $employeeIds,
+            $selectedDays,
+            $effectiveDate,
+            $mode
+        );
 
         $total = count($employeeIds);
         if ($mode === 'clear_to_default') {

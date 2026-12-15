@@ -119,6 +119,42 @@ export function getEmployeeWeeklyOffDays(employee, dateStr, appSettings = {}) {
 }
 
 /**
+ * Return a synthetic employee object reflecting a staged weekly off change before saving.
+ * stagedOverride shape: { mode: 'upsert_date'|'replace_all'|'clear_to_default', days: string[], effectiveDate: string }
+ */
+export function applyStagedWeeklyOffToEmployee(employee, stagedOverride) {
+    if (!employee || !stagedOverride) return employee;
+
+    const existing = Array.isArray(employee.weekly_offs || employee.weeklyOffs)
+        ? [...(employee.weekly_offs || employee.weeklyOffs)]
+        : [];
+    const effDate = normalizeDateOnly(stagedOverride.effectiveDate);
+
+    let nextOffs = existing;
+    if (stagedOverride.mode === 'clear_to_default') {
+        nextOffs = [];
+    } else if (stagedOverride.mode === 'replace_all') {
+        nextOffs = (stagedOverride.days || []).map((day) => ({
+            weekly_off_day: day,
+            effective_date: effDate,
+        }));
+    } else if (effDate) {
+        const kept = existing.filter((w) => normalizeDateOnly(w.effective_date) !== effDate);
+        const added = (stagedOverride.days || []).map((day) => ({
+            weekly_off_day: day,
+            effective_date: effDate,
+        }));
+        nextOffs = [...kept, ...added];
+    }
+
+    return {
+        ...employee,
+        weekly_offs: nextOffs,
+        weeklyOffs: nextOffs,
+    };
+}
+
+/**
  * Determine whether a specific date is a weekly off for an employee (supports 4-tier hierarchy + multi-day offs).
  */
 export function isEmployeeWeeklyOff(employee, dateStr, dayNameOverride = null, appSettings = {}) {

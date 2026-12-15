@@ -169,6 +169,7 @@ class LiveAttendanceController extends Controller
             ->keyBy('employee_id');
 
         $weeklyOffService = app(WeeklyOffService::class);
+        $rosterDateMap = $weeklyOffService->buildRosterDateMap($employees->pluck('id')->all(), $today, $today);
 
         $onlyLogged = $request->has('only_logged')
             ? in_array($request->input('only_logged'), ['1', 'true', true], true)
@@ -318,7 +319,7 @@ class LiveAttendanceController extends Controller
                 $statusLabel = 'On Leave (' . ($leave->leaveType?->name ?? 'Approved') . ')';
                 $statusColor = 'purple';
                 $kpi['on_leave']++;
-            } elseif ($weeklyOffService->isWeeklyOff($emp, Carbon::parse($today))) {
+            } elseif ($weeklyOffService->isWeeklyOff($emp, Carbon::parse($today), $weeklyOffService->getRosterFromDateMap($emp->id, $today, $rosterDateMap))) {
                 $status = 'weekly_off';
                 $statusLabel = 'Weekly Off';
                 $statusColor = 'indigo';

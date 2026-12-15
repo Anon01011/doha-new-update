@@ -66,9 +66,10 @@ class PayrollService
             }
         }
 
-        // 3. Count Weekly Off Days for this employee in this month
+        // 3. Preload ShiftRoster date overrides & Count Weekly Off Days for this employee in this month
+        $rosterDateMap = $this->weeklyOffService->buildRosterDateMap([$employee->id], $startDate, $endDate);
         $weeklyOffDaysCount = $this->weeklyOffService->countWeeklyOffDaysInRange(
-            $employee, $startDate, $endDate
+            $employee, $startDate, $endDate, $rosterDateMap
         );
 
         // 4. Count Holidays for this company in this month
@@ -142,16 +143,17 @@ class PayrollService
             $dateStr = $current->toDateString();
             $attendance = $attendanceByDate[$dateStr] ?? null;
 
-            $isWeeklyOffDay = $this->weeklyOffService->isWeeklyOff($employee, $current);
+            $rosterForDay = $this->weeklyOffService->getRosterFromDateMap($employee->id, $current, $rosterDateMap);
+            $isWeeklyOffDay = $this->weeklyOffService->isWeeklyOff($employee, $current, $rosterForDay);
             $isHoliday = isset($holidayDates[$dateStr]);
 
             if ($isWeeklyOffDay) {
                 $summary['weekly_off']++;
             }
 
-            // Resolve rostered shift type
+            // Resolve rostered shift type (exact week roster first, then latest prior schedule)
             $rosteredShiftType = null;
-            $roster = \App\Models\ShiftRoster::where('employee_id', $employeeId)
+            $roster = $rosterForDay ?: \App\Models\ShiftRoster::where('employee_id', $employeeId)
                 ->where('day', $current->format('l'))
                 ->where('week_start', '<=', $dateStr)
                 ->orderBy('week_start', 'desc')

@@ -346,11 +346,16 @@ class EmployeeAttendanceController extends Controller
                     ->where('end_date', '>=', $date)
                     ->exists();
 
+                $exactWeekStart = $parsedDate->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                $exactWeekRoster = ($roster && $roster->week_start && substr((string) $roster->week_start, 0, 10) === $exactWeekStart)
+                    ? $roster
+                    : null;
+
                 if ($leaveTypeStr && $leaveTypeStr !== '--' && $leaveTypeStr !== '') {
                     $attendanceStatus = str_contains(strtolower($leaveTypeStr), 'sick') ? 'Sick Leave' : 'Leave';
                 } elseif ($isLeave) {
                     $attendanceStatus = 'Leave';
-                } elseif ($weeklyOffService->isWeeklyOff($employee, $parsedDate) && !$isWorked) {
+                } elseif ($weeklyOffService->isWeeklyOff($employee, $parsedDate, $exactWeekRoster) && !$isWorked) {
                     $attendanceStatus = 'Weekly Off';
                 } elseif (!$isWorked || $hoursWorked == 0) {
                     $attendanceStatus = 'Absent';
@@ -542,8 +547,13 @@ class EmployeeAttendanceController extends Controller
                             return Carbon::parse($date)->between($leave->start_date, $leave->end_date);
                         });
 
-                        // Determine weekly off status
-                        $isWeeklyOff = $weeklyOffService->isWeeklyOff($employee, Carbon::parse($date));
+                        // Determine weekly off status (honors exact-week roster override first, then 4-tier schedule)
+                        $parsedExportDate = Carbon::parse($date);
+                        $exportWeekStart = $parsedExportDate->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                        $exactWeekRoster = ($roster && $roster->week_start && substr((string) $roster->week_start, 0, 10) === $exportWeekStart)
+                            ? $roster
+                            : null;
+                        $isWeeklyOff = $weeklyOffService->isWeeklyOff($employee, $parsedExportDate, $exactWeekRoster);
 
                         $clockInTime = '--';
                         $clockOutTime = '--';
@@ -858,9 +868,17 @@ class EmployeeAttendanceController extends Controller
             return back()->with('error', 'You are already clocked in.');
         }
 
+        // Find roster for today first so roster-level Weekly Off / Working overrides apply to clock-in
+        $dayName = now()->format('l');
+        $weekStart = now()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $roster = ShiftRoster::where('employee_id', $employee->id)
+            ->where('week_start', $weekStart)
+            ->where('day', $dayName)
+            ->first();
+
         // --- WEEKLY OFF CHECK ---
         $weeklyOffService = app(WeeklyOffService::class);
-        if ($weeklyOffService->isWeeklyOff($employee, Carbon::parse($today))) {
+        if ($weeklyOffService->isWeeklyOff($employee, Carbon::parse($today), $roster)) {
             // Auto-create/update attendance as Weekly Off (no clock-in allowed)
             EmployeeAttendance::updateOrCreate([
                 'employee_id' => $employee->id,
@@ -875,14 +893,6 @@ class EmployeeAttendanceController extends Controller
             ]);
             return back()->with('error', 'Today is your weekly off. You cannot clock in.');
         }
-
-        // Find roster for today
-        $dayName = now()->format('l');
-        $weekStart = now()->startOfWeek()->toDateString();
-        $roster = ShiftRoster::where('employee_id', $employee->id)
-            ->where('week_start', $weekStart)
-            ->where('day', $dayName)
-            ->first();
 
         $attendanceStatus = 'Present';
         if ($roster && $roster->shift_start_time) {
@@ -1283,7 +1293,9 @@ class EmployeeAttendanceController extends Controller
             !empty($validated['to_time']) ||
             ($validated['attendance'] ?? '') === 'Present';
 
-        if ($weeklyOffService->isWeeklyOff($employee, Carbon::parse($validated['date'])) && !$hasWorkData) {
+        $storeDate = Carbon::parse($validated['date']);
+        $storeRoster = $weeklyOffService->findRosterForEmployeeDate($employee->id, $storeDate);
+        if ($weeklyOffService->isWeeklyOff($employee, $storeDate, $storeRoster) && !$hasWorkData) {
             $validated['attendance'] = 'Weekly Off';
             $validated['hours_worked'] = 0;
             $validated['normal_hours'] = 0;
@@ -1481,7 +1493,9 @@ class EmployeeAttendanceController extends Controller
         $empForCheck = Employee::with(['weeklyOffs', 'company'])->find($validated['employee_id']);
         if ($empForCheck) {
             $weeklyOffService = app(WeeklyOffService::class);
-            $isWeeklyOff = $weeklyOffService->isWeeklyOff($empForCheck, Carbon::parse($validated['date']));
+            $updateDate = Carbon::parse($validated['date']);
+            $updateRoster = $weeklyOffService->findRosterForEmployeeDate($empForCheck->id, $updateDate);
+            $isWeeklyOff = $weeklyOffService->isWeeklyOff($empForCheck, $updateDate, $updateRoster);
             $isLeave = \App\Models\LeaveRequest::where('employee_id', $empForCheck->id)
                 ->where('status', 'approved')
                 ->where('start_date', '<=', $validated['date'])
@@ -1722,6 +1736,7 @@ class EmployeeAttendanceController extends Controller
         // Get overtime rate from settings
         $overtimeRate = Setting::get('overtime_rate_multiplier', 1.5, $companyId);
         $weeklyOffService = app(WeeklyOffService::class);
+        $rosterDateMap = $weeklyOffService->buildRosterDateMap($employeeIds, $minDate, $maxDate);
 
         DB::beginTransaction();
         try {
@@ -1738,7 +1753,9 @@ class EmployeeAttendanceController extends Controller
                 $isWeeklyOff = false;
                 $isLeave = false;
                 if ($employee) {
-                    $isWeeklyOff = $weeklyOffService->isWeeklyOff($employee, Carbon::parse($entry['date']));
+                    $entryDate = Carbon::parse($entry['date']);
+                    $entryRoster = $weeklyOffService->getRosterFromDateMap($employee->id, $entryDate, $rosterDateMap);
+                    $isWeeklyOff = $weeklyOffService->isWeeklyOff($employee, $entryDate, $entryRoster);
                     $isLeave = $leaves->contains(function ($leave) use ($entry) {
                         return $leave->employee_id == $entry['employee_id'] &&
                             Carbon::parse($entry['date'])->between($leave->start_date, $leave->end_date);

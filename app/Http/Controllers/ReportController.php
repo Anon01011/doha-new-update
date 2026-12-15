@@ -1280,6 +1280,7 @@ class ReportController extends Controller
 
             $weeklyOffService = new WeeklyOffService();
             $weeklyOffMap = $weeklyOffService->buildWeeklyOffMap($employeesList);
+            $rosterDateMap = $weeklyOffService->buildRosterDateMap($employeesList->pluck('id')->all(), $startDate, $endDate);
 
             $attendanceMap = [];
             foreach ($attendances as $att) {
@@ -1548,7 +1549,8 @@ class ReportController extends Controller
                             }
                         }
                     } else {
-                        $isWO = $weeklyOffService->isWeeklyOffFromMap($emp->id, $dateStr, $weeklyOffMap);
+                        $dayRoster = $weeklyOffService->getRosterFromDateMap($emp->id, $dateStr, $rosterDateMap);
+                        $isWO = $weeklyOffService->isWeeklyOffFromMap($emp->id, $dateStr, $weeklyOffMap, $dayRoster);
                         if ($isWO) {
                             $cellVal = 'WO';
                             $weeklyOffDays++;
@@ -1711,7 +1713,8 @@ class ReportController extends Controller
                             }
                         }
                     } else {
-                        $isWO = $weeklyOffService->isWeeklyOffFromMap($emp->id, $dateStr, $weeklyOffMap);
+                        $dayRoster = $weeklyOffService->getRosterFromDateMap($emp->id, $dateStr, $rosterDateMap);
+                        $isWO = $weeklyOffService->isWeeklyOffFromMap($emp->id, $dateStr, $weeklyOffMap, $dayRoster);
                         if ($isWO) {
                             $cellVal = 'WO';
                             $weeklyOffDays++;

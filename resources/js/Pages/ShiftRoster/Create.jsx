@@ -4,9 +4,14 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Modal from '@/Components/Modal';
 import ShiftTimeClockPickerModal from '@/Components/ShiftTimeClockPickerModal';
-import { isEmployeeWeeklyOff } from '@/helpers/weeklyOff';
+import {
+    WEEK_DAYS,
+    applyStagedWeeklyOffToEmployee,
+    getEmployeeWeeklyOffInfo,
+    isEmployeeWeeklyOff,
+} from '@/helpers/weeklyOff';
 import { FaExclamationTriangle } from 'react-icons/fa';
-import { FiClock } from 'react-icons/fi';
+import { FiClock, FiCalendar, FiCheck, FiX } from 'react-icons/fi';
 
 const formatDate = (date) => {
     const d = new Date(date);
@@ -70,10 +75,12 @@ export default function Create({
     selectedCompany: initialSelectedCompany = '',
     selectedDepartment: initialSelectedDepartment = '',
     shiftTypes = [],
-    approvedLeaves: initialApprovedLeaves = []
+    approvedLeaves: initialApprovedLeaves = [],
+    canManageWeeklyOffs: initialCanManageWeeklyOffs = false,
 }) {
     // State management
     const { appSettings } = usePage().props;
+    const [canManageWeeklyOffs, setCanManageWeeklyOffs] = useState(Boolean(initialCanManageWeeklyOffs));
     const [selectedCompany, setSelectedCompany] = useState(initialSelectedCompany || '');
     const [selectedDepartment, setSelectedDepartment] = useState(initialSelectedDepartment || '');
     const [departments, setDepartments] = useState(initialDepartments || []);
@@ -108,6 +115,7 @@ export default function Create({
         setTemplateSource(hasCustom ? 'branch' : 'global');
     }, [initialBranchHasCustomShifts]);
     useEffect(() => { setApprovedLeaves(initialApprovedLeaves || []); }, [initialApprovedLeaves]);
+    useEffect(() => { setCanManageWeeklyOffs(Boolean(initialCanManageWeeklyOffs)); }, [initialCanManageWeeklyOffs]);
 
     const activeShiftTemplates = useMemo(() => {
         if (templateSource === 'global' && Object.keys(globalShiftTemplates || {}).length > 0) {
@@ -157,6 +165,16 @@ export default function Create({
     });
 
     const [rosterEntries, setRosterEntries] = useState({});
+    const [stagedWeeklyOffs, setStagedWeeklyOffs] = useState({});
+    const [weeklyOffModal, setWeeklyOffModal] = useState({
+        show: false,
+        targetEmpIds: [],
+        selectedDays: ['Friday'],
+        scope: 'roster_only', // 'roster_only' | 'schedule'
+        mode: 'upsert_date',  // 'upsert_date' | 'replace_all' | 'clear_to_default'
+        effectiveDate: '',
+        title: 'Assign Weekly Off',
+    });
 
     // Computed values
     const days = useMemo(() => {
@@ -176,17 +194,47 @@ export default function Create({
 
     const isAllSelected = filteredEmployees.length > 0 && filteredEmployees.every(emp => selectedEmployees.includes(emp.id));
 
-    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup, multi-day & 4-tier aware)
+    // Pre-calculate weekly off map for all employees across all days in the current view (O(1) lookup, roster override + staged + 4-tier aware)
     const weeklyOffLookup = useMemo(() => {
         const lookup = {};
         employees.forEach(emp => {
+            const effectiveEmp = applyStagedWeeklyOffToEmployee(emp, stagedWeeklyOffs[emp.id]);
             lookup[emp.id] = {};
             days.forEach(day => {
-                lookup[emp.id][day.date] = isEmployeeWeeklyOff(emp, day.date, day.day, appSettings);
+                const entry = rosterEntries[emp.id]?.[day.date];
+                if (entry?.is_weekly_off_override) {
+                    lookup[emp.id][day.date] = true;
+                } else if (entry?.is_working_override) {
+                    lookup[emp.id][day.date] = false;
+                } else {
+                    lookup[emp.id][day.date] = isEmployeeWeeklyOff(effectiveEmp, day.date, day.day, appSettings);
+                }
             });
         });
         return lookup;
-    }, [employees, days, appSettings]);
+    }, [employees, days, appSettings, stagedWeeklyOffs, rosterEntries]);
+
+    const employeeOffSummaryMap = useMemo(() => {
+        const refDate = days[0]?.date || weekStart;
+        const map = {};
+        employees.forEach(emp => {
+            const staged = stagedWeeklyOffs[emp.id];
+            const effectiveEmp = applyStagedWeeklyOffToEmployee(emp, staged);
+            const info = getEmployeeWeeklyOffInfo(effectiveEmp, refDate, appSettings);
+            const rosterOnlyOffDays = days
+                .filter(d => weeklyOffLookup[emp.id]?.[d.date])
+                .map(d => d.day);
+            const hasRosterCellOverride = days.some(d => {
+                const entry = rosterEntries[emp.id]?.[d.date];
+                return Boolean(entry?.is_weekly_off_override || entry?.is_working_override);
+            });
+            map[emp.id] = {
+                days: hasRosterCellOverride ? Array.from(new Set(rosterOnlyOffDays)) : (info.days || []),
+                source: staged ? 'staged' : (hasRosterCellOverride ? 'roster' : info.source),
+            };
+        });
+        return map;
+    }, [employees, days, weekStart, stagedWeeklyOffs, appSettings, weeklyOffLookup, rosterEntries]);
 
     // Pre-calculate approved leaves lookup: lookup[emp.id][day.date] = leave object | null
     const approvedLeavesLookup = useMemo(() => {
@@ -260,7 +308,8 @@ export default function Create({
                 const newEmpEntries = { ...next[empId] };
                 days.forEach(day => {
                     const activeLeave = approvedLeavesLookup[empId]?.[day.date];
-                    if (activeLeave) return;
+                    const isWeeklyOff = weeklyOffLookup[empId]?.[day.date];
+                    if (activeLeave || isWeeklyOff) return;
                     newEmpEntries[day.date] = {
                         ...newEmpEntries[day.date],
                         shift_time: template.time,
@@ -284,7 +333,8 @@ export default function Create({
                     const newEmpEntries = { ...next[empId] };
                     days.forEach(day => {
                         const activeLeave = approvedLeavesLookup[empId]?.[day.date];
-                        if (activeLeave) return;
+                        const isWeeklyOff = weeklyOffLookup[empId]?.[day.date];
+                        if (activeLeave || isWeeklyOff) return;
                         newEmpEntries[day.date] = {
                             ...newEmpEntries[day.date],
                             shift_time,
@@ -309,12 +359,215 @@ export default function Create({
                         ...prev[clockPicker.empId]?.[clockPicker.date],
                         shift_time,
                         shift_type: shift_type || prev[clockPicker.empId]?.[clockPicker.date]?.shift_type || '',
+                        is_working_override: true,
+                        is_weekly_off_override: false,
                         date: clockPicker.date,
                         employee_id: clockPicker.empId,
                     }
                 }
             }));
         }
+    };
+
+    const toggleCellWeeklyOff = (empId, day) => {
+        if (approvedLeavesLookup[empId]?.[day.date]) return;
+        const currentlyOff = Boolean(weeklyOffLookup[empId]?.[day.date]);
+        const fallbackShift = Object.values(activeShiftTemplates).find(t => t && t.time);
+
+        setRosterEntries(prev => {
+            const currentEntry = prev[empId]?.[day.date] || {};
+            if (currentlyOff) {
+                const restoreTime = (currentEntry.shift_time && currentEntry.shift_time !== 'Weekly Off')
+                    ? currentEntry.shift_time
+                    : (fallbackShift?.time || '');
+                const restoreType = (currentEntry.shift_type && currentEntry.shift_type !== 'Weekly Off')
+                    ? currentEntry.shift_type
+                    : (fallbackShift?.type || '');
+                return {
+                    ...prev,
+                    [empId]: {
+                        ...prev[empId],
+                        [day.date]: {
+                            ...currentEntry,
+                            shift_time: restoreTime,
+                            shift_type: restoreType,
+                            is_working_override: true,
+                            is_weekly_off_override: false,
+                            date: day.date,
+                            employee_id: empId,
+                        }
+                    }
+                };
+            }
+
+            return {
+                ...prev,
+                [empId]: {
+                    ...prev[empId],
+                    [day.date]: {
+                        ...currentEntry,
+                        shift_time: 'Weekly Off',
+                        shift_type: 'Weekly Off',
+                        is_weekly_off_override: true,
+                        is_working_override: false,
+                        date: day.date,
+                        employee_id: empId,
+                    }
+                }
+            };
+        });
+    };
+
+    const setClockTargetAsWeeklyOff = () => {
+        if (clockPicker.mode === 'bulk') {
+            openWeeklyOffModal(selectedEmployees, `Assign Weekly Off (${selectedEmployees.length} staff)`);
+            return;
+        }
+        if (clockPicker.empId && clockPicker.date) {
+            const targetDay = days.find(d => d.date === clockPicker.date);
+            if (!targetDay) return;
+            if (!weeklyOffLookup[clockPicker.empId]?.[clockPicker.date]) {
+                toggleCellWeeklyOff(clockPicker.empId, targetDay);
+            }
+        }
+    };
+
+    const openWeeklyOffModal = (targetIds, title = 'Assign Weekly Off') => {
+        const cleanIds = Array.from(new Set((targetIds || []).filter(Boolean)));
+        if (cleanIds.length === 0) return;
+
+        const firstEmpSummary = employeeOffSummaryMap[cleanIds[0]];
+        const initialDays = firstEmpSummary?.days?.length > 0 ? [...firstEmpSummary.days] : ['Friday'];
+        const defaultEffDate = days[0]?.date || weekStart;
+
+        setWeeklyOffModal({
+            show: true,
+            targetEmpIds: cleanIds,
+            selectedDays: initialDays,
+            scope: 'roster_only',
+            mode: 'upsert_date',
+            effectiveDate: defaultEffDate,
+            title,
+        });
+    };
+
+    const toggleWeeklyOffModalDay = (dayName) => {
+        setWeeklyOffModal(prev => {
+            const exists = prev.selectedDays.includes(dayName);
+            const nextDays = exists
+                ? prev.selectedDays.filter(d => d !== dayName)
+                : [...prev.selectedDays, dayName];
+            return { ...prev, selectedDays: nextDays, mode: prev.mode === 'clear_to_default' ? 'upsert_date' : prev.mode };
+        });
+    };
+
+    const applyWeeklyOffModal = () => {
+        const { targetEmpIds, selectedDays, scope, mode, effectiveDate } = weeklyOffModal;
+        if (!targetEmpIds.length) return;
+        if (mode !== 'clear_to_default' && selectedDays.length === 0) return;
+
+        if (scope === 'schedule' && canManageWeeklyOffs) {
+            const nextStagedMap = { ...stagedWeeklyOffs };
+            targetEmpIds.forEach(empId => {
+                nextStagedMap[empId] = {
+                    mode,
+                    days: mode === 'clear_to_default' ? [] : [...selectedDays],
+                    effectiveDate: effectiveDate || days[0]?.date || weekStart,
+                };
+            });
+            setStagedWeeklyOffs(nextStagedMap);
+
+            setRosterEntries(prev => {
+                const next = { ...prev };
+                targetEmpIds.forEach(empId => {
+                    const empObj = employees.find(e => e.id == empId);
+                    const updatedEmp = applyStagedWeeklyOffToEmployee(empObj, nextStagedMap[empId]);
+                    const newEmpEntries = { ...next[empId] };
+                    days.forEach(day => {
+                        if (approvedLeavesLookup[empId]?.[day.date]) return;
+                        const isNewOff = isEmployeeWeeklyOff(updatedEmp, day.date, day.day, appSettings);
+                        const prevEntry = newEmpEntries[day.date] || {};
+                        if (isNewOff) {
+                            newEmpEntries[day.date] = {
+                                ...prevEntry,
+                                shift_time: 'Weekly Off',
+                                shift_type: 'Weekly Off',
+                                is_weekly_off_override: false,
+                                is_working_override: false,
+                                date: day.date,
+                                employee_id: empId,
+                            };
+                        } else if (prevEntry.shift_time === 'Weekly Off' || prevEntry.shift_type === 'Weekly Off' || prevEntry.is_weekly_off_override) {
+                            newEmpEntries[day.date] = {
+                                ...prevEntry,
+                                shift_time: '',
+                                shift_type: '',
+                                is_weekly_off_override: false,
+                                is_working_override: false,
+                                date: day.date,
+                                employee_id: empId,
+                            };
+                        } else if (prevEntry.is_working_override) {
+                            newEmpEntries[day.date] = {
+                                ...prevEntry,
+                                is_working_override: false,
+                            };
+                        }
+                    });
+                    next[empId] = newEmpEntries;
+                });
+                return next;
+            });
+        } else {
+            // This Roster Only: mark selected days Weekly Off and mark previously-off unselected days as working overrides
+            setRosterEntries(prev => {
+                const next = { ...prev };
+                targetEmpIds.forEach(empId => {
+                    const empObj = employees.find(e => e.id == empId);
+                    const effectiveEmp = applyStagedWeeklyOffToEmployee(empObj, stagedWeeklyOffs[empId]);
+                    const newEmpEntries = { ...next[empId] };
+                    days.forEach(day => {
+                        if (approvedLeavesLookup[empId]?.[day.date]) return;
+                        const prevEntry = newEmpEntries[day.date] || {};
+                        const shouldBeOff = selectedDays.includes(day.day);
+                        const wasMasterOff = isEmployeeWeeklyOff(effectiveEmp, day.date, day.day, appSettings);
+
+                        if (shouldBeOff) {
+                            newEmpEntries[day.date] = {
+                                ...prevEntry,
+                                shift_time: 'Weekly Off',
+                                shift_type: 'Weekly Off',
+                                is_weekly_off_override: true,
+                                is_working_override: false,
+                                date: day.date,
+                                employee_id: empId,
+                            };
+                        } else if (wasMasterOff || prevEntry.shift_time === 'Weekly Off' || prevEntry.shift_type === 'Weekly Off' || prevEntry.is_weekly_off_override) {
+                            const fallbackShift = Object.values(activeShiftTemplates).find(t => t && t.time);
+                            const preservedTime = (prevEntry.shift_time && prevEntry.shift_time !== 'Weekly Off')
+                                ? prevEntry.shift_time
+                                : (fallbackShift?.time || '');
+                            const preservedType = (prevEntry.shift_type && prevEntry.shift_type !== 'Weekly Off')
+                                ? prevEntry.shift_type
+                                : (fallbackShift?.type || '');
+                            newEmpEntries[day.date] = {
+                                ...prevEntry,
+                                shift_time: preservedTime,
+                                shift_type: preservedType,
+                                is_weekly_off_override: false,
+                                is_working_override: Boolean(wasMasterOff),
+                                date: day.date,
+                                employee_id: empId,
+                            };
+                        }
+                    });
+                    next[empId] = newEmpEntries;
+                });
+                return next;
+            });
+        }
+
+        setWeeklyOffModal(prev => ({ ...prev, show: false }));
     };
 
     const applyTemplatePerEmployee = (empId, templateName) => {
@@ -334,6 +587,14 @@ export default function Create({
                         date: day.date,
                         employee_id: empId
                     };
+                } else if (weeklyOffLookup[empId]?.[day.date]) {
+                    newEmpEntries[day.date] = {
+                        ...newEmpEntries[day.date],
+                        shift_time: 'Weekly Off',
+                        shift_type: 'Weekly Off',
+                        date: day.date,
+                        employee_id: empId
+                    };
                 } else {
                     newEmpEntries[day.date] = {
                         ...newEmpEntries[day.date],
@@ -349,12 +610,30 @@ export default function Create({
         });
     };
 
+    const buildWeeklyOffUpdatesPayload = () => {
+        if (!canManageWeeklyOffs) return [];
+        const updates = [];
+        selectedEmployees.forEach(empId => {
+            const staged = stagedWeeklyOffs[empId];
+            if (staged) {
+                updates.push({
+                    employee_ids: [empId],
+                    weekly_off_days: staged.days || [],
+                    effective_date: staged.effectiveDate || null,
+                    mode: staged.mode || 'upsert_date',
+                });
+            }
+        });
+        return updates;
+    };
+
     const submitRosterEntries = (entries, confirmOverride = false) => {
         setIsSubmitting(true);
         router.post(route('shift-rosters.store'), {
             company_id: selectedCompany,
             department_id: selectedDepartment || null,
             entries: entries,
+            weekly_off_updates: buildWeeklyOffUpdatesPayload(),
             week_start: viewMode === 'week' ? weekStart : null,
             confirm_override: confirmOverride,
         }, {
@@ -391,15 +670,21 @@ export default function Create({
             });
         });
 
-        if (entries.length === 0) {
+        const weeklyOffUpdates = buildWeeklyOffUpdatesPayload();
+        if (entries.length === 0 && weeklyOffUpdates.length === 0) {
             setConfirmingAction({
                 show: true,
                 title: 'Empty Roster',
-                message: 'Please fill at least one shift time before publishing.',
+                message: 'Please fill at least one shift time or assign weekly offs before publishing.',
                 type: 'warning',
                 onConfirm: () => setConfirmingAction(prev => ({ ...prev, show: false }))
             });
             setIsSubmitting(false);
+            return;
+        }
+
+        if (entries.length === 0) {
+            submitRosterEntries(entries, false);
             return;
         }
 
@@ -474,6 +759,10 @@ export default function Create({
                     setBranchHasCustomShifts(hasCustom);
                     setTemplateSource(hasCustom ? 'branch' : 'global');
                 }
+                if (res.data.canManageWeeklyOffs !== undefined) {
+                    setCanManageWeeklyOffs(Boolean(res.data.canManageWeeklyOffs));
+                }
+                setStagedWeeklyOffs({});
 
                 if (typeof window !== 'undefined' && window.history) {
                     const url = new URL(window.location.href);
@@ -612,6 +901,15 @@ export default function Create({
                                         </button>
                                     );
                                 })}
+                                <button
+                                    type="button"
+                                    onClick={() => openWeeklyOffModal(selectedEmployees, `Assign Weekly Off (${selectedEmployees.length} staff)`)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-amber-800 hover:bg-amber-600 hover:text-white hover:border-amber-600 transition-all shadow-2xs flex items-center gap-1.5"
+                                    title="Assign weekly off days for selected employees (for this roster only or permanently)"
+                                >
+                                    <FiCalendar className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="text-[11px] font-semibold">Set Weekly Off</span>
+                                </button>
                             </div>
                         </div>
                     )}
@@ -767,11 +1065,30 @@ export default function Create({
                                         <tbody className="divide-y divide-gray-50">
                                             {selectedEmployees.map(empId => {
                                                 const employee = employees.find(e => e.id == empId);
+                                                const offInfo = employeeOffSummaryMap[empId] || { days: [], source: 'none' };
+                                                const offLabel = offInfo.days.length > 0
+                                                    ? offInfo.days.map(d => d.slice(0, 3)).join(', ')
+                                                    : 'None';
                                                 return (
                                                     <tr key={empId} className="hover:bg-indigo-50/20 transition-colors group">
                                                         <td className="p-0 sticky left-0 z-30 bg-white group-hover:bg-indigo-50/10 border-r border-gray-100 transition-colors">
                                                             <div className="px-4 py-3">
                                                                 <p className="text-xs font-normal text-gray-900 leading-tight">{employee?.name}</p>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openWeeklyOffModal([empId], `Weekly Off • ${employee?.name || 'Staff'}`)}
+                                                                    className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors ${
+                                                                        offInfo.source === 'staged' || offInfo.source === 'roster'
+                                                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                                            : 'bg-amber-50/70 text-amber-700 border-amber-200/70 hover:bg-amber-100'
+                                                                    }`}
+                                                                    title="Click to change weekly off days for this employee"
+                                                                >
+                                                                    <FiCalendar className="w-2.5 h-2.5" />
+                                                                    Off: {offLabel}
+                                                                    {offInfo.source === 'staged' && ' (Pending)'}
+                                                                    {offInfo.source === 'roster' && ' (This Roster)'}
+                                                                </button>
                                                                 <div className="flex gap-1 mt-1.5 opacity-0 group-hover:opacity-100 transition-all">
                                                                     {Object.keys(activeShiftTemplates).filter(k => k !== 'custom').slice(0, 2).map(tName => (
                                                                         <button
@@ -796,21 +1113,46 @@ export default function Create({
                                                             return (
                                                                 <td key={day.date} className={`p-1.5 border-r border-gray-50 last:border-r-0 transition-colors ${isLeave ? 'bg-rose-50/60 border-rose-100' : isWeeklyOff ? 'bg-amber-50/20' : ''}`}>
                                                                     <div className="flex flex-col gap-1">
-                                                                        {isLeave ? (
-                                                                            <span className="text-[8px] font-bold text-rose-700 bg-rose-100/90 border border-rose-200 px-1.5 py-0.5 rounded uppercase tracking-wider self-start leading-none flex items-center gap-1 shadow-xs">
-                                                                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block animate-pulse"></span>
-                                                                                On Leave ({activeLeave.leave_type || 'Leave'})
-                                                                            </span>
-                                                                        ) : isWeeklyOff ? (
-                                                                            <span className="text-[8px] font-bold text-amber-600 bg-amber-100/50 px-1.5 py-0.5 rounded uppercase tracking-wider self-start leading-none">Weekly Off Day</span>
-                                                                        ) : null}
+                                                                        <div className="flex items-center justify-between gap-1 min-h-[16px]">
+                                                                            {isLeave ? (
+                                                                                <span className="text-[8px] font-bold text-rose-700 bg-rose-100/90 border border-rose-200 px-1.5 py-0.5 rounded uppercase tracking-wider leading-none flex items-center gap-1 shadow-xs">
+                                                                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block animate-pulse"></span>
+                                                                                    On Leave ({activeLeave.leave_type || 'Leave'})
+                                                                                </span>
+                                                                            ) : isWeeklyOff ? (
+                                                                                <span className="text-[8px] font-bold text-amber-600 bg-amber-100/70 px-1.5 py-0.5 rounded uppercase tracking-wider leading-none">
+                                                                                    {entry.is_weekly_off_override ? 'Roster Off' : 'Weekly Off'}
+                                                                                </span>
+                                                                            ) : entry.is_working_override ? (
+                                                                                <span className="text-[8px] font-semibold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded uppercase tracking-wider leading-none">
+                                                                                    Work Override
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span />
+                                                                            )}
+                                                                            {!isLeave && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => toggleCellWeeklyOff(empId, day)}
+                                                                                    className={`text-[8px] font-semibold px-1.5 py-0.5 rounded border transition-all ${
+                                                                                        isWeeklyOff
+                                                                                            ? 'opacity-80 group-hover:opacity-100 bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                                                                                            : 'opacity-0 group-hover:opacity-100 bg-amber-50/90 text-amber-700 border-amber-200 hover:bg-amber-100'
+                                                                                    }`}
+                                                                                    title={isWeeklyOff ? 'Override to working day for this roster' : 'Mark this cell as Weekly Off for this roster'}
+                                                                                >
+                                                                                    {isWeeklyOff ? 'Work Day' : 'Set Off'}
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
                                                                         <div className="relative flex items-center">
                                                                             <input
                                                                                 type="text"
                                                                                 placeholder={isLeave ? `On Leave (${activeLeave.leave_type})` : isWeeklyOff ? "Weekly Off" : "HH:MM AM - HH:MM PM"}
-                                                                                value={entry.shift_time || (isLeave ? 'On Leave' : '')}
+                                                                                value={isLeave ? 'On Leave' : (isWeeklyOff ? 'Weekly Off' : (entry.shift_time || ''))}
+                                                                                readOnly={isLeave || isWeeklyOff}
                                                                                 onChange={e => handleEntryChange(empId, day.date, 'shift_time', e.target.value)}
-                                                                                className={`w-full text-[10px] font-normal p-1.5 pr-7 border rounded-lg transition-all ${isLeave ? 'bg-rose-50/90 border-rose-200 placeholder-rose-500 text-rose-800 font-semibold focus:ring-rose-200 focus:border-rose-300' : isWeeklyOff ? 'bg-amber-50/60 border-transparent placeholder-amber-400 text-amber-700' : 'bg-gray-50/80 border-transparent focus:bg-white focus:border-indigo-100 focus:ring-1 focus:ring-indigo-100'}`}
+                                                                                className={`w-full text-[10px] font-normal p-1.5 pr-7 border rounded-lg transition-all ${isLeave ? 'bg-rose-50/90 border-rose-200 placeholder-rose-500 text-rose-800 font-semibold focus:ring-rose-200 focus:border-rose-300' : isWeeklyOff ? 'bg-amber-50/70 border-amber-200/70 placeholder-amber-400 text-amber-800 font-medium' : 'bg-gray-50/80 border-transparent focus:bg-white focus:border-indigo-100 focus:ring-1 focus:ring-indigo-100'}`}
                                                                             />
                                                                             {!isLeave && (
                                                                                 <button
@@ -1007,7 +1349,176 @@ export default function Create({
                 templates={activeShiftTemplates}
                 templateSourceLabel={templateSource === 'global' ? 'Global Timings' : (branchHasCustomShifts ? 'Branch Custom Timings' : 'Global Timings')}
                 onApply={applyClockPickerResult}
+                onSetWeeklyOff={setClockTargetAsWeeklyOff}
             />
+
+            {/* Weekly Off Assignment Modal inside Create Shifts */}
+            <Modal
+                show={weeklyOffModal.show}
+                onClose={() => setWeeklyOffModal(prev => ({ ...prev, show: false }))}
+                maxWidth="lg"
+                zIndexClass="z-[960]"
+            >
+                <div className="p-5 sm:p-6 bg-white rounded-2xl shadow-xl space-y-5">
+                    <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+                        <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
+                                <FiCalendar className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <h3 className="text-sm font-bold text-slate-900">{weeklyOffModal.title}</h3>
+                                <p className="text-[11px] text-slate-500">
+                                    Applying to {weeklyOffModal.targetEmpIds.length} employee(s)
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setWeeklyOffModal(prev => ({ ...prev, show: false }))}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                        >
+                            <FiX className="w-4 h-4" />
+                        </button>
+                    </div>
+
+                    {/* Quick Presets */}
+                    <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                                Select Weekly Off Day(s)
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                                {[
+                                    { label: 'Fri', days: ['Friday'] },
+                                    { label: 'Fri + Sat', days: ['Friday', 'Saturday'] },
+                                    { label: 'Sat + Sun', days: ['Saturday', 'Sunday'] },
+                                    { label: 'Sun', days: ['Sunday'] },
+                                ].map(preset => (
+                                    <button
+                                        key={preset.label}
+                                        type="button"
+                                        onClick={() => setWeeklyOffModal(prev => ({ ...prev, selectedDays: preset.days, mode: prev.mode === 'clear_to_default' ? 'upsert_date' : prev.mode }))}
+                                        className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-200 text-[10px] font-medium text-slate-700"
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-7 gap-1.5">
+                            {WEEK_DAYS.map(dayName => {
+                                const selected = weeklyOffModal.mode !== 'clear_to_default' && weeklyOffModal.selectedDays.includes(dayName);
+                                return (
+                                    <button
+                                        key={dayName}
+                                        type="button"
+                                        onClick={() => toggleWeeklyOffModalDay(dayName)}
+                                        className={`py-2 rounded-xl border text-xs font-semibold transition-all ${
+                                            selected
+                                                ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-amber-300'
+                                        }`}
+                                    >
+                                        {dayName.slice(0, 3)}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* Scope Selector */}
+                    <div className="space-y-2">
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block">
+                            Where should this change apply?
+                        </span>
+                        <div className={`grid ${canManageWeeklyOffs ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
+                            <button
+                                type="button"
+                                onClick={() => setWeeklyOffModal(prev => ({ ...prev, scope: 'roster_only', mode: 'upsert_date' }))}
+                                className={`p-3 rounded-xl border text-left transition-all ${
+                                    weeklyOffModal.scope === 'roster_only'
+                                        ? 'bg-amber-50/70 border-amber-400 ring-2 ring-amber-400/20'
+                                        : 'bg-white border-slate-200 hover:border-slate-300'
+                                }`}
+                            >
+                                <div className="text-xs font-bold text-slate-900">This Roster Only</div>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                    Updates only this week&apos;s roster, export, attendance &amp; payroll without altering the permanent staff schedule.
+                                </p>
+                            </button>
+
+                            {canManageWeeklyOffs && (
+                                <button
+                                    type="button"
+                                    onClick={() => setWeeklyOffModal(prev => ({ ...prev, scope: 'schedule' }))}
+                                    className={`p-3 rounded-xl border text-left transition-all ${
+                                        weeklyOffModal.scope === 'schedule'
+                                            ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-400/20'
+                                            : 'bg-white border-slate-200 hover:border-slate-300'
+                                    }`}
+                                >
+                                    <div className="text-xs font-bold text-slate-900">Update Staff Schedule</div>
+                                    <p className="text-[11px] text-slate-500 mt-0.5">
+                                        Updates permanent employee weekly offs from the effective date across all future rosters, exports &amp; reports.
+                                    </p>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Permanent schedule options */}
+                    {canManageWeeklyOffs && weeklyOffModal.scope === 'schedule' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                            <div>
+                                <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">
+                                    Effective From
+                                </label>
+                                <input
+                                    type="date"
+                                    value={weeklyOffModal.effectiveDate}
+                                    onChange={e => setWeeklyOffModal(prev => ({ ...prev, effectiveDate: e.target.value }))}
+                                    disabled={weeklyOffModal.mode === 'clear_to_default'}
+                                    className="w-full rounded-lg border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">
+                                    History Mode
+                                </label>
+                                <select
+                                    value={weeklyOffModal.mode}
+                                    onChange={e => setWeeklyOffModal(prev => ({ ...prev, mode: e.target.value }))}
+                                    className="w-full rounded-lg border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800"
+                                >
+                                    <option value="upsert_date">Add / Update for Effective Date</option>
+                                    <option value="replace_all">Replace All Overrides</option>
+                                    <option value="clear_to_default">Reset to Branch / Global Default</option>
+                                </select>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                        <button
+                            type="button"
+                            onClick={() => setWeeklyOffModal(prev => ({ ...prev, show: false }))}
+                            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            disabled={weeklyOffModal.mode !== 'clear_to_default' && weeklyOffModal.selectedDays.length === 0}
+                            onClick={applyWeeklyOffModal}
+                            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-xs font-semibold text-white shadow-md shadow-amber-600/20"
+                        >
+                            <FiCheck className="w-3.5 h-3.5" />
+                            Apply to Roster
+                        </button>
+                    </div>
+                </div>
+            </Modal>
         </AuthenticatedLayout>
     );
 }

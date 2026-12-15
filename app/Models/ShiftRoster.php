@@ -10,6 +10,10 @@ class ShiftRoster extends Model
 {
     use \App\Traits\BelongsToCompany;
 
+    public const NOTES_AUTO_WEEKLY_OFF = 'Auto: Weekly Off Day';
+    public const NOTES_ROSTER_WEEKLY_OFF_OVERRIDE = 'Roster: Weekly Off Override';
+    public const NOTES_ROSTER_WORKING_OVERRIDE = 'Roster: Working Day Override';
+
     protected $fillable = [
         'employee_id',
         'company_id',
@@ -283,11 +287,40 @@ class ShiftRoster extends Model
     }
 
     /**
+     * Determine whether this roster row explicitly overrides a working day to Weekly Off for its week.
+     */
+    public function isExplicitWeeklyOffOverride(): bool
+    {
+        return strcasecmp(trim((string) $this->notes), self::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE) === 0
+            && (strcasecmp(trim((string) $this->shift_time), 'Weekly Off') === 0
+                || strcasecmp(trim((string) $this->shift_type), 'Weekly Off') === 0);
+    }
+
+    /**
+     * Determine whether this roster row explicitly schedules work on an otherwise default Weekly Off day.
+     */
+    public function isExplicitWorkingOverride(): bool
+    {
+        return strcasecmp(trim((string) $this->notes), self::NOTES_ROSTER_WORKING_OVERRIDE) === 0
+            && trim((string) $this->shift_time) !== ''
+            && strcasecmp(trim((string) $this->shift_time), 'Weekly Off') !== 0
+            && strcasecmp(trim((string) $this->shift_time), 'On Leave') !== 0;
+    }
+
+    /**
      * Check if this roster entry falls on the employee's weekly off day.
-     * Uses WeeklyOffService: staff-wise first, then branch fallback.
+     * Honors per-roster overrides first, then falls back to WeeklyOffService (staff -> branch -> global).
      */
     public function isWeeklyOffDay(): bool
     {
+        if ($this->isExplicitWeeklyOffOverride()) {
+            return true;
+        }
+
+        if ($this->isExplicitWorkingOverride()) {
+            return false;
+        }
+
         $actualDate = $this->actual_date;
         if (!$actualDate) {
             return false;
@@ -298,6 +331,6 @@ class ShiftRoster extends Model
             return false;
         }
 
-        return app(\App\Services\WeeklyOffService::class)->isWeeklyOff($employee, $actualDate);
+        return app(\App\Services\WeeklyOffService::class)->isWeeklyOff($employee, $actualDate, $this);
     }
 }

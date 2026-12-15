@@ -392,6 +392,9 @@ class ShiftRosterController extends Controller
             $shiftTemplates = $this->getShiftTemplates($company_id);
             $globalShiftTemplates = $this->getShiftTemplates(null);
             $branchHasCustomShifts = ShiftTimingService::branchHasCustomShifts($company_id ? (int) $company_id : null);
+            $canManageWeeklyOffs = $user->isAdmin()
+                || $user->hasPermission('manage-bulk-weekly-off')
+                || $user->hasPermission('edit-employees');
 
             if (($request->wantsJson() || $request->ajax()) && !$request->header('X-Inertia')) {
                 return response()->json([
@@ -405,6 +408,7 @@ class ShiftRosterController extends Controller
                     'selectedDepartment'    => $selectedDepartment,
                     'shiftTypes'            => $shiftTypes,
                     'approvedLeaves'        => $approvedLeaves,
+                    'canManageWeeklyOffs'   => $canManageWeeklyOffs,
                 ]);
             }
 
@@ -419,6 +423,7 @@ class ShiftRosterController extends Controller
                 'selectedDepartment'    => $selectedDepartment,
                 'shiftTypes'            => $shiftTypes,
                 'approvedLeaves'        => $approvedLeaves,
+                'canManageWeeklyOffs'   => $canManageWeeklyOffs,
             ]);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
             throw $e;
@@ -568,6 +573,33 @@ class ShiftRosterController extends Controller
             }
 
             $data = $this->validateRosterData($request);
+
+            if (!empty($data['weekly_off_updates'])) {
+                $canManageWeeklyOffs = $user->isAdmin()
+                    || $user->hasPermission('manage-bulk-weekly-off')
+                    || $user->hasPermission('edit-employees');
+                if (!$canManageWeeklyOffs) {
+                    abort(403, 'Unauthorized. You do not have permission to update permanent employee weekly offs.');
+                }
+
+                $requestedWoEmployeeIds = collect($data['weekly_off_updates'])
+                    ->flatMap(fn ($upd) => $upd['employee_ids'] ?? [])
+                    ->map(fn ($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                if (!empty($requestedWoEmployeeIds)) {
+                    $validCount = Employee::withoutGlobalScope('company')
+                        ->where('company_id', $data['company_id'])
+                        ->whereIn('id', $requestedWoEmployeeIds)
+                        ->count();
+                    if ($validCount !== count($requestedWoEmployeeIds)) {
+                        abort(403, 'Unauthorized weekly off update for employees outside the selected branch.');
+                    }
+                }
+            }
+
             $result = $this->processRosterEntries($data);
 
             // Send WhatsApp notifications after successful save
@@ -603,7 +635,7 @@ class ShiftRosterController extends Controller
             // Redirect with the correct parameters to show the saved data
             $redirectParams = [
                 'company_id' => $data['company_id'],
-                'week_start' => $data['week_start']
+                'week_start' => $data['week_start'] ?: Carbon::parse($startDate)->startOfWeek(Carbon::MONDAY)->toDateString(),
             ];
 
             // Include department_id if it was in the request
@@ -704,13 +736,30 @@ class ShiftRosterController extends Controller
                 'shift_type' => 'nullable|string|max:255',
                 'designation' => 'nullable|string|max:255',
                 'notes' => 'nullable|string|max:1000',
+                'is_working_override' => 'nullable|boolean',
+                'is_weekly_off_override' => 'nullable|boolean',
             ]);
 
-            if ($shiftRoster->isWeeklyOffDay()) {
+            $isWorkingOverride = !empty($data['is_working_override'])
+                && strcasecmp(trim((string) $data['shift_time']), 'Weekly Off') !== 0
+                && strcasecmp(trim((string) $data['shift_time']), 'On Leave') !== 0;
+            $isWeeklyOffExplicit = !empty($data['is_weekly_off_override'])
+                || strcasecmp(trim((string) $data['shift_time']), 'Weekly Off') === 0;
+
+            if ($isWorkingOverride) {
+                $data['notes'] = ShiftRoster::NOTES_ROSTER_WORKING_OVERRIDE;
+            } elseif ($isWeeklyOffExplicit) {
                 $data['shift_time'] = 'Weekly Off';
                 $data['shift_type'] = 'Weekly Off';
-                $data['notes'] = 'Auto: Weekly Off Day';
+                $data['notes'] = $shiftRoster->isWeeklyOffDay()
+                    ? ShiftRoster::NOTES_AUTO_WEEKLY_OFF
+                    : ShiftRoster::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE;
+            } elseif ($shiftRoster->isWeeklyOffDay()) {
+                $data['shift_time'] = 'Weekly Off';
+                $data['shift_type'] = 'Weekly Off';
+                $data['notes'] = ShiftRoster::NOTES_AUTO_WEEKLY_OFF;
             }
+            unset($data['is_working_override'], $data['is_weekly_off_override']);
 
             $shiftRoster->update($data);
             $this->sendAutomaticNotification($shiftRoster);
@@ -1483,6 +1532,8 @@ class ShiftRosterController extends Controller
                 'shift_type' => 'nullable|string|max:255',
                 'designation' => 'nullable|string|max:255',
                 'notes' => 'nullable|string|max:1000',
+                'is_working_override' => 'nullable|boolean',
+                'is_weekly_off_override' => 'nullable|boolean',
             ]);
 
             // Multi-tenancy & reporting relationship check
@@ -1503,12 +1554,28 @@ class ShiftRosterController extends Controller
                 $actualDate = Carbon::parse($data['week_start'])->addDays($dayOffset);
 
                 $weeklyOffService = app(WeeklyOffService::class);
-                if ($weeklyOffService->isWeeklyOff($employee, $actualDate)) {
+                $isMasterOff = $weeklyOffService->isWeeklyOff($employee, $actualDate);
+                $isWorkingOverride = !empty($data['is_working_override'])
+                    && strcasecmp(trim((string) $data['shift_time']), 'Weekly Off') !== 0
+                    && strcasecmp(trim((string) $data['shift_time']), 'On Leave') !== 0;
+                $isWeeklyOffExplicit = !empty($data['is_weekly_off_override'])
+                    || strcasecmp(trim((string) $data['shift_time']), 'Weekly Off') === 0;
+
+                if ($isWorkingOverride) {
+                    $data['notes'] = ShiftRoster::NOTES_ROSTER_WORKING_OVERRIDE;
+                } elseif ($isWeeklyOffExplicit) {
                     $data['shift_time'] = 'Weekly Off';
                     $data['shift_type'] = 'Weekly Off';
-                    $data['notes'] = 'Auto: Weekly Off Day';
+                    $data['notes'] = $isMasterOff
+                        ? ShiftRoster::NOTES_AUTO_WEEKLY_OFF
+                        : ShiftRoster::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE;
+                } elseif ($isMasterOff) {
+                    $data['shift_time'] = 'Weekly Off';
+                    $data['shift_type'] = 'Weekly Off';
+                    $data['notes'] = ShiftRoster::NOTES_AUTO_WEEKLY_OFF;
                 }
             }
+            unset($data['is_working_override'], $data['is_weekly_off_override']);
 
             // Created or edited shift starts as pending approval
             $data['status'] = 'pending';
@@ -1697,10 +1764,12 @@ class ShiftRosterController extends Controller
                     $dayOffset = $dayOffsets[$roster->day] ?? 0;
                     $targetDate = $targetWeekCarbon->copy()->addDays($dayOffset);
 
-                    $isWeeklyOff = $weeklyOffService->isWeeklyOffFromMap($roster->employee_id, $targetDate, $weeklyOffMap);
+                    $isWeeklyOff = $weeklyOffService->isWeeklyOffFromMap($roster->employee_id, $targetDate, $weeklyOffMap, $roster);
                     $shiftTime = $isWeeklyOff ? 'Weekly Off' : $roster->shift_time;
                     $shiftType = $isWeeklyOff ? 'Weekly Off' : $roster->shift_type;
-                    $notes = $isWeeklyOff ? 'Auto: Weekly Off Day' : $roster->notes;
+                    $notes = $isWeeklyOff
+                        ? ($roster->isExplicitWeeklyOffOverride() ? ShiftRoster::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE : ShiftRoster::NOTES_AUTO_WEEKLY_OFF)
+                        : $roster->notes;
 
                     $upsertData[] = [
                         'employee_id' => $roster->employee_id,
@@ -3035,8 +3104,8 @@ class ShiftRosterController extends Controller
             $actualDate = $carbonCache[$ws]->copy()->addDays($dayOffset);
             $roster->date = $actualDate->toDateString();
 
-            // Annotate with weekly off status for frontend highlighting
-            $roster->is_weekly_off = $weeklyOffService->isWeeklyOffFromMap($roster->employee_id, $actualDate, $weeklyOffMap);
+            // Annotate with weekly off status for frontend highlighting (honors per-roster overrides first)
+            $roster->is_weekly_off = $weeklyOffService->isWeeklyOffFromMap($roster->employee_id, $actualDate, $weeklyOffMap, $roster);
 
             return $roster;
         });
@@ -3047,7 +3116,7 @@ class ShiftRosterController extends Controller
         return $request->validate([
             'week_start' => 'nullable|date',
             'company_id' => 'required|exists:companies,id',
-            'entries' => 'required|array|min:1',
+            'entries' => 'required_without:weekly_off_updates|array',
             'entries.*.employee_id' => 'required|integer',
             'entries.*.day' => 'required|in:Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday',
             'entries.*.shift_time' => 'required|string|max:255',
@@ -3055,6 +3124,16 @@ class ShiftRosterController extends Controller
             'entries.*.designation' => 'nullable|string|max:255',
             'entries.*.notes' => 'nullable|string|max:1000',
             'entries.*.week_start' => 'nullable|date',
+            'entries.*.date' => 'nullable|date',
+            'entries.*.is_weekly_off_override' => 'nullable|boolean',
+            'entries.*.is_working_override' => 'nullable|boolean',
+            'weekly_off_updates' => 'nullable|array',
+            'weekly_off_updates.*.employee_ids' => 'required_with:weekly_off_updates|array|min:1',
+            'weekly_off_updates.*.employee_ids.*' => 'required|integer|exists:employees,id',
+            'weekly_off_updates.*.weekly_off_days' => 'nullable|array',
+            'weekly_off_updates.*.weekly_off_days.*' => 'string|in:Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday',
+            'weekly_off_updates.*.effective_date' => 'nullable|date',
+            'weekly_off_updates.*.mode' => 'nullable|string|in:upsert_date,replace_all,clear_to_default',
             'confirm_override' => 'nullable|boolean',
         ]);
     }
@@ -3069,14 +3148,61 @@ class ShiftRosterController extends Controller
 
         try {
             // Filter out entries with empty shift_time early
-            $entries = collect($data['entries'])->filter(fn($e) => !empty(trim($e['shift_time'])));
+            $entries = collect($data['entries'] ?? [])->filter(fn($e) => !empty(trim((string) ($e['shift_time'] ?? ''))));
 
-            if ($entries->isEmpty()) {
+            if ($entries->isEmpty() && empty($data['weekly_off_updates'])) {
                 DB::rollBack();
                 return ['created' => 0, 'updated' => 0, 'errors' => []];
             }
 
-            // Pre-fetch employees to verify company membership (with weekly off and company data)
+            $weeklyOffService = app(WeeklyOffService::class);
+            $topLevelWs = $data['week_start'] ?? null;
+            if (empty($topLevelWs)) {
+                $topLevelWs = $entries->isNotEmpty()
+                    ? ($entries->first()['week_start'] ?? null)
+                    : ($data['weekly_off_updates'][0]['effective_date'] ?? null);
+            }
+            $referenceDate = Carbon::parse($topLevelWs ?? now());
+
+            // Apply permanent staff-wise weekly off schedule updates atomically before resolving the week
+            if (!empty($data['weekly_off_updates'])) {
+                foreach ($data['weekly_off_updates'] as $upd) {
+                    $updMode = $upd['mode'] ?? 'upsert_date';
+                    $updDays = $upd['weekly_off_days'] ?? [];
+                    $updEmpIds = array_values(array_unique(array_map('intval', $upd['employee_ids'] ?? [])));
+                    $updEffDate = !empty($upd['effective_date'])
+                        ? Carbon::parse($upd['effective_date'])->toDateString()
+                        : $referenceDate->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+
+                    if (empty($updEmpIds) || ($updMode !== 'clear_to_default' && empty($updDays))) {
+                        continue;
+                    }
+
+                    $weeklyOffService->applyBulkWeeklyOffs($updEmpIds, $updDays, $updEffDate, $updMode);
+
+                    // Clear previous auto/override off markers from this effective week onward so new schedule applies cleanly
+                    $effWeekStart = Carbon::parse($updEffDate)->startOfWeek(Carbon::MONDAY)->toDateString();
+                    ShiftRoster::withoutGlobalScope('company')
+                        ->whereIn('employee_id', $updEmpIds)
+                        ->where('week_start', '>=', $effWeekStart)
+                        ->where(function ($q) {
+                            $q->where('shift_time', 'Weekly Off')
+                              ->orWhereIn('notes', [
+                                  ShiftRoster::NOTES_AUTO_WEEKLY_OFF,
+                                  ShiftRoster::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE,
+                                  ShiftRoster::NOTES_ROSTER_WORKING_OVERRIDE,
+                              ]);
+                        })
+                        ->delete();
+                }
+            }
+
+            if ($entries->isEmpty()) {
+                DB::commit();
+                return ['created' => 0, 'updated' => 0, 'errors' => $errors];
+            }
+
+            // Pre-fetch employees (reloaded after weekly_off_updates so weeklyOffs reflect latest schedule)
             $employeeIds = $entries->pluck('employee_id')->unique();
             $validEmployeesCollection = Employee::with(['weeklyOffs', 'company'])
                 ->whereIn('id', $employeeIds)
@@ -3088,14 +3214,7 @@ class ShiftRosterController extends Controller
 
             $upsertData = [];
             $now = now();
-            $weeklyOffService = app(WeeklyOffService::class);
 
-            // Build weekly off map — derive reference date from top-level week_start or first entry
-            $topLevelWs = $data['week_start'] ?? null;
-            if (empty($topLevelWs)) {
-                $topLevelWs = $entries->first()['week_start'] ?? null;
-            }
-            $referenceDate = Carbon::parse($topLevelWs ?? now());
             $weeklyOffMap = $weeklyOffService->buildWeeklyOffMap($validEmployeesCollection, $referenceDate);
 
             // Pre-fetch approved leaves for these employees during the target week range
@@ -3159,19 +3278,31 @@ class ShiftRosterController extends Controller
                     return $actualDateStr >= $s && $actualDateStr <= $e;
                 });
 
-                // Check if this day is a weekly off for the employee
-                $isWeeklyOff = $weeklyOffService->isWeeklyOffFromMap($entry['employee_id'], $actualDate, $weeklyOffMap);
+                // Check if this day is a weekly off under the employee's master schedule (Staff -> Branch -> Global)
+                $isMasterWeeklyOff = $weeklyOffService->isWeeklyOffFromMap($entry['employee_id'], $actualDate, $weeklyOffMap);
+                $isWeeklyOffOverride = !empty($entry['is_weekly_off_override'])
+                    || (strcasecmp($time, 'Weekly Off') === 0 && !$isMasterWeeklyOff);
+                $isWorkingOverride = !empty($entry['is_working_override'])
+                    && strcasecmp($time, 'Weekly Off') !== 0
+                    && strcasecmp($time, 'On Leave') !== 0;
 
-                // Auto-sync shift details: Leave takes highest priority, followed by Weekly Off
+                // Priority: Approved Leave > Explicit Working Override > Explicit/Default Weekly Off > Regular Shift
                 if ($matchingLeave) {
                     $leaveName = $matchingLeave->leaveType->name ?? 'Leave';
                     $time = 'On Leave';
                     $shiftType = 'Leave';
                     $notes = 'Approved ' . $leaveName;
-                } elseif ($isWeeklyOff) {
+                } elseif ($isWorkingOverride) {
+                    $shiftType = !empty($entry['shift_type']) ? trim($entry['shift_type']) : null;
+                    $notes = ShiftRoster::NOTES_ROSTER_WORKING_OVERRIDE;
+                } elseif ($isWeeklyOffOverride) {
                     $time = 'Weekly Off';
                     $shiftType = 'Weekly Off';
-                    $notes = 'Auto: Weekly Off Day';
+                    $notes = ShiftRoster::NOTES_ROSTER_WEEKLY_OFF_OVERRIDE;
+                } elseif ($isMasterWeeklyOff) {
+                    $time = 'Weekly Off';
+                    $shiftType = 'Weekly Off';
+                    $notes = ShiftRoster::NOTES_AUTO_WEEKLY_OFF;
                 } else {
                     $shiftType = !empty($entry['shift_type']) ? trim($entry['shift_type']) : null;
                     $notes = !empty($entry['notes']) ? trim($entry['notes']) : null;

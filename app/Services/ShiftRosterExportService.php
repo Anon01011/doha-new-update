@@ -162,8 +162,8 @@ class ShiftRosterExportService
                     return $dateStr >= $s && $dateStr <= $e;
                 });
 
-                $isWeeklyOff = !$matchingLeave && $weeklyOffService->isWeeklyOffFromMap($employee->id, $dateStr, $weeklyOffMap);
                 $roster = $employeeRosters->firstWhere('day', $day['day']);
+                $isWeeklyOff = !$matchingLeave && $weeklyOffService->isWeeklyOffFromMap($employee->id, $dateStr, $weeklyOffMap, $roster);
 
                 if ($matchingLeave) {
                     $leaveName = $matchingLeave->leaveType?->name ?? 'Leave';
