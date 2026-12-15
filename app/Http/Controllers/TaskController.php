@@ -136,6 +136,7 @@ class TaskController extends Controller
 
     public function store(StoreTaskRequest $request)
     {
+        $user = Auth::user();
         $validated = $request->validated();
 
         // Authorization is handled by StoreTaskRequest
@@ -146,11 +147,8 @@ class TaskController extends Controller
             $validated['branch_id'] = $project?->branch_id ?: ($request->branch_id ?: ($user->employee?->company_id ?: null));
         } elseif ($request->branch_id) {
             $validated['branch_id'] = $request->branch_id;
-        } else {
-            $user = Auth::user();
-            if ($user->employee_id) {
-                $validated['branch_id'] = $user->employee->company_id;
-            }
+        } elseif ($user->employee_id) {
+            $validated['branch_id'] = $user->employee?->company_id;
         }
 
         $validated['status'] = $validated['status'] ?? 'pending';
