@@ -495,12 +495,10 @@ class ReportMultiFilterTest extends TestCase
                 ->get(route($routeName . '.export.excel', $params))
                 ->assertOk();
 
-            // PDF export (for all except offboarding which only has excel export)
-            if ($routeName !== 'reports.offboarding') {
-                $this->actingAs($this->adminUser)
-                    ->get(route($routeName . '.export.pdf', $params))
-                    ->assertOk();
-            }
+            // PDF export works across all reports including offboarding
+            $this->actingAs($this->adminUser)
+                ->get(route($routeName . '.export.pdf', $params))
+                ->assertOk();
         }
     }
 }

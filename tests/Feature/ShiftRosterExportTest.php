@@ -173,7 +173,6 @@ class ShiftRosterExportTest extends TestCase
             'company_id' => $this->company->id,
         ]);
         $hrUser->roles()->sync([$hrRole->id]);
-        $hrUser->companies()->sync([$this->company->id]);
 
         $weekStart = Carbon::now()->startOfWeek(Carbon::MONDAY)->format('Y-m-d');
 

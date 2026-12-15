@@ -47,7 +47,7 @@ class UpdateTaskRequest extends FormRequest
         return [
             'project_id' => 'nullable|exists:projects,id',
             'parent_id' => 'nullable|exists:tasks,id',
-            'branch_id' => 'required_without:project_id|exists:companies,id',
+            'branch_id' => 'nullable|required_without:project_id|exists:companies,id',
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
             'priority' => 'required|in:low,medium,high,urgent',

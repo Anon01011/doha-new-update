@@ -28,6 +28,19 @@ class StoreTaskRequest extends FormRequest
             if ($branchId && !$user->canAccessCompany($branchId)) {
                 return false;
             }
+            if ($projectId) {
+                $project = \App\Models\Project::withoutGlobalScope('company')->find($projectId);
+                if ($project && $project->branch_id && !$user->canAccessCompany($project->branch_id)) {
+                    $empId = \App\Services\EmployeeAuthorizationService::getEmployeeIdForUser($user);
+                    $isLead = $empId && \App\Models\ProjectMember::where('project_id', $projectId)
+                        ->where('employee_id', $empId)
+                        ->where('role', 'lead')
+                        ->exists();
+                    if (!$isLead) {
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 
@@ -52,7 +65,7 @@ class StoreTaskRequest extends FormRequest
         return [
             'project_id' => 'nullable|exists:projects,id',
             'parent_id' => 'nullable|exists:tasks,id',
-            'branch_id' => 'required_without:project_id|exists:companies,id',
+            'branch_id' => 'nullable|required_without:project_id|exists:companies,id',
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
             'priority' => 'required|in:low,medium,high,urgent',

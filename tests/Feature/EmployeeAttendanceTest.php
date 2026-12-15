@@ -282,7 +282,6 @@ class EmployeeAttendanceTest extends TestCase
             'company_id' => $this->branch1->id,
         ]);
         $manager->roles()->sync([$managerRole->id]);
-        $manager->companies()->sync([$this->branch1->id]);
 
         // Set Tuesday as weekly off effective 2026-06-29
         \App\Models\EmployeeWeeklyOff::create([

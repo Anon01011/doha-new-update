@@ -187,6 +187,7 @@ Route::middleware('auth')->group(function () {
 
             // Offboarding Reports
             Route::get('/offboarding', [\App\Http\Controllers\ReportController::class, 'offboarding'])->name('offboarding');
+            Route::get('/offboarding/export/pdf', [\App\Http\Controllers\ReportController::class, 'offboardingExportPdf'])->name('offboarding.export.pdf');
             Route::get('/offboarding/export/excel', [\App\Http\Controllers\ReportController::class, 'offboardingExportExcel'])->name('offboarding.export.excel');
         });
     });

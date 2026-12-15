@@ -4,7 +4,8 @@ import { useState } from 'react';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import { FaTasks, FaInfoCircle, FaUsers, FaProjectDiagram, FaCalendarAlt, FaClock, FaCheckCircle, FaArrowRight, FaTimesCircle } from 'react-icons/fa';
 
-export default function Create({ projects, parentTasks, selectedProjectId, selectedParentId, branches, employees, settings }) {
+export default function Create({ projects = [], parentTasks = [], selectedProjectId, selectedParentId, branches = [], employees = [], settings = {} }) {
+    const initialProject = projects.find(p => p.id == selectedProjectId);
     const { data, setData, post, processing, errors } = useForm({
         project_id: selectedProjectId || '',
         parent_id: selectedParentId || '',
@@ -19,18 +20,24 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
         tags: [],
         is_recurring: false,
         recurrence_pattern: '',
-        branch_id: '',
+        branch_id: initialProject?.branch_id || '',
         assigned_employee_ids: [],
     });
 
     const filteredEmployees = employees.filter(emp => {
         if (data.project_id) {
             const project = projects.find(p => p.id == data.project_id);
-            return project && emp.company_id == project.branch_id;
+            if (!project) return true;
+            if (!project.branch_id) return true;
+            return emp.company_id == project.branch_id;
         }
         if (data.branch_id) return emp.company_id == data.branch_id;
         return true;
     });
+
+    const filteredParentTasks = data.project_id
+        ? parentTasks.filter(t => !t.project_id || t.project_id == data.project_id)
+        : parentTasks;
 
     const [confirmingAction, setConfirmingAction] = useState({
         show: false, title: '', message: '', onConfirm: () => {}, type: 'warning'
@@ -38,7 +45,7 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
 
     const handleSubmit = (e) => {
         e.preventDefault();
-        if (!settings.mail_configured && data.assigned_employee_ids.length > 0) {
+        if (!settings?.mail_configured && data.assigned_employee_ids.length > 0) {
             setConfirmingAction({
                 show: true,
                 title: 'Mail Not Configured',
@@ -83,6 +90,17 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                         <FaTimesCircle size={12} /> Cancel
                     </Link>
                 </div>
+
+                {Object.keys(errors).length > 0 && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 text-xs space-y-1">
+                        <p className="font-semibold">Please fix the following validation error(s):</p>
+                        <ul className="list-disc list-inside space-y-0.5">
+                            {Object.values(errors).map((msg, i) => (
+                                <li key={i}>{msg}</li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
 
                 <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Main Column */}
@@ -190,8 +208,14 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                                 <select
                                     value={data.project_id}
                                     onChange={e => {
-                                        setData('project_id', e.target.value);
-                                        setData('assigned_employee_ids', []);
+                                        const nextProjectId = e.target.value;
+                                        const nextProject = projects.find(p => p.id == nextProjectId);
+                                        setData(prev => ({
+                                            ...prev,
+                                            project_id: nextProjectId,
+                                            branch_id: nextProjectId ? (nextProject?.branch_id || '') : prev.branch_id,
+                                            assigned_employee_ids: [],
+                                        }));
                                     }}
                                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-primary transition-all cursor-pointer"
                                 >
@@ -200,6 +224,7 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                                         <option key={p.id} value={p.id}>{p.name}</option>
                                     ))}
                                 </select>
+                                {errors.project_id && <p className="text-rose-500 text-xs mt-1">{errors.project_id}</p>}
                             </div>
 
                             {!data.project_id && (
@@ -208,8 +233,12 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                                     <select
                                         value={data.branch_id}
                                         onChange={e => {
-                                            setData('branch_id', e.target.value);
-                                            setData('assigned_employee_ids', []);
+                                            const nextBranchId = e.target.value;
+                                            setData(prev => ({
+                                                ...prev,
+                                                branch_id: nextBranchId,
+                                                assigned_employee_ids: [],
+                                            }));
                                         }}
                                         className={`w-full bg-slate-50 border rounded-lg px-3 py-2 text-sm outline-none transition-all cursor-pointer ${errors.branch_id ? 'border-rose-400' : 'border-slate-200 focus:border-primary'}`}
                                         required={!data.project_id}
@@ -231,7 +260,7 @@ export default function Create({ projects, parentTasks, selectedProjectId, selec
                                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-primary transition-all cursor-pointer"
                                 >
                                     <option value="">No parent (top-level task)</option>
-                                    {parentTasks.map(t => (
+                                    {filteredParentTasks.map(t => (
                                         <option key={t.id} value={t.id}>{t.title}</option>
                                     ))}
                                 </select>

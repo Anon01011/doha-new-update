@@ -5,8 +5,8 @@ import {
     FiArrowLeft, FiDownload, FiFileText, FiFilter,
     FiTrendingUp, FiPieChart, FiUsers, FiTag, FiBriefcase,
     FiAlertTriangle, FiCheckCircle, FiDollarSign, FiCalendar,
-    FiClock, FiShield, FiBarChart2, FiUserMinus, FiStar, FiPrinter,
-    FiEye, FiCheck, FiX, FiActivity
+    FiClock, FiShield, FiBarChart2, FiUserMinus, FiStar,
+    FiEye, FiCheck, FiX, FiActivity, FiTable
 } from 'react-icons/fi';
 import { useCurrency } from '@/helpers/currency';
 import { formatDate } from '@/helpers/dateHelpers';
@@ -49,13 +49,9 @@ export default function OffboardingReport({
         });
     };
 
-    const handlePrint = () => {
-        window.print();
-    };
-
-    const handleExportExcel = () => {
+    const handleExport = (type) => {
         const params = appendReportFilterParams(new URLSearchParams(), filters);
-        window.open(`${route('reports.offboarding.export.excel')}?${params.toString()}`, '_blank');
+        window.open(`${route(`reports.offboarding.export.${type}`)}?${params.toString()}`, '_blank');
     };
 
     const tabs = [
@@ -151,18 +147,20 @@ export default function OffboardingReport({
 
                     <div className="flex items-center gap-2">
                         <button
-                            onClick={handleExportExcel}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
+                            type="button"
+                            onClick={() => handleExport('pdf')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
                         >
-                            <FiDownload className="w-3.5 h-3.5" />
-                            Export Excel
+                            <FiFileText className="w-3.5 h-3.5" />
+                            Export PDF
                         </button>
                         <button
-                            onClick={handlePrint}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
+                            type="button"
+                            onClick={() => handleExport('excel')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all"
                         >
-                            <FiPrinter className="w-3.5 h-3.5" />
-                            Print Report
+                            <FiTable className="w-3.5 h-3.5" />
+                            Export Excel
                         </button>
                         <Link
                             href={route('offboarding.index')}

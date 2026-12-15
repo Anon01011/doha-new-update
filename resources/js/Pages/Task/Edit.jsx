@@ -26,7 +26,9 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
     const filteredEmployees = employees.filter(emp => {
         if (data.project_id) {
             const project = projects.find(p => p.id == data.project_id);
-            return project && emp.company_id == project.branch_id;
+            if (!project) return true;
+            if (!project.branch_id) return true;
+            return emp.company_id == project.branch_id;
         }
         if (data.branch_id) return emp.company_id == data.branch_id;
         return true;
@@ -68,6 +70,17 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
                         </Link>
                     </div>
                 </div>
+
+                {Object.keys(errors).length > 0 && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 text-xs space-y-1">
+                        <p className="font-semibold">Please fix the following validation error(s):</p>
+                        <ul className="list-disc list-inside space-y-0.5">
+                            {Object.values(errors).map((msg, i) => (
+                                <li key={i}>{msg}</li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
 
                 <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Main Column */}
@@ -198,8 +211,14 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
                                 <select
                                     value={data.project_id}
                                     onChange={e => {
-                                        setData('project_id', e.target.value);
-                                        setData('assigned_employee_ids', []);
+                                        const nextProjectId = e.target.value;
+                                        const nextProject = projects.find(p => p.id == nextProjectId);
+                                        setData(prev => ({
+                                            ...prev,
+                                            project_id: nextProjectId,
+                                            branch_id: nextProjectId ? (nextProject?.branch_id || '') : prev.branch_id,
+                                            assigned_employee_ids: [],
+                                        }));
                                     }}
                                     className={selectClass('project_id')}
                                 >
@@ -216,8 +235,12 @@ export default function Edit({ task, projects, parentTasks, branches, employees 
                                     <select
                                         value={data.branch_id}
                                         onChange={e => {
-                                            setData('branch_id', e.target.value);
-                                            setData('assigned_employee_ids', []);
+                                            const nextBranchId = e.target.value;
+                                            setData(prev => ({
+                                                ...prev,
+                                                branch_id: nextBranchId,
+                                                assigned_employee_ids: [],
+                                            }));
                                         }}
                                         className={selectClass('branch_id')}
                                         required={!data.project_id}

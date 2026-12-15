@@ -109,7 +109,13 @@ class TaskController extends Controller
         $branches = \App\Models\Company::all(['id', 'name']);
         $employees = Employee::all(['id', 'name', 'company_id', 'employee_image']);
         $projects = \App\Models\Project::all(['id', 'name', 'branch_id']);
-        $parentTasks = Task::whereNull('parent_id')->get(['id', 'title']);
+        if (!$user->isAdmin() && $user->employee_id) {
+            $leadProjects = \App\Models\Project::withoutGlobalScope('company')
+                ->whereHas('members', fn($q) => $q->where('employee_id', $user->employee_id)->where('role', 'lead'))
+                ->get(['id', 'name', 'branch_id']);
+            $projects = $projects->merge($leadProjects)->unique('id')->values();
+        }
+        $parentTasks = Task::whereNull('parent_id')->get(['id', 'title', 'project_id']);
 
         $companyId = $user->employee_id ? $user->employee->company_id : null;
         $settings = [
@@ -136,8 +142,8 @@ class TaskController extends Controller
 
         // Branch ID is already handled/validated, but let's double check preference
         if ($request->project_id) {
-            $project = \App\Models\Project::find($request->project_id);
-            $validated['branch_id'] = $project ? $project->branch_id : null;
+            $project = \App\Models\Project::withoutGlobalScope('company')->find($request->project_id);
+            $validated['branch_id'] = $project?->branch_id ?: ($request->branch_id ?: ($user->employee?->company_id ?: null));
         } elseif ($request->branch_id) {
             $validated['branch_id'] = $request->branch_id;
         } else {
@@ -343,8 +349,8 @@ class TaskController extends Controller
         // Update branch_id if project changes or branch is explicitly set
         if ($request->has('project_id') && $request->project_id != $task->project_id) {
             if ($request->project_id) {
-                $project = \App\Models\Project::find($request->project_id);
-                $validated['branch_id'] = $project ? $project->branch_id : null;
+                $project = \App\Models\Project::withoutGlobalScope('company')->find($request->project_id);
+                $validated['branch_id'] = $project?->branch_id ?: ($request->branch_id ?: ($user->employee?->company_id ?: null));
             } else {
                 $validated['branch_id'] = $request->branch_id;
             }

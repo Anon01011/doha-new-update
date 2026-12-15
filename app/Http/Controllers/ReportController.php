@@ -2957,6 +2957,36 @@ class ReportController extends Controller
         ]);
     }
 
+    public function offboardingExportPdf(Request $request)
+    {
+        $user = auth()->user();
+        [$query, $meta] = $this->buildOffboardingReportQuery($request, $user);
+        $all = $query->latest('proposed_last_working_day')->get();
+
+        $currencyCompanyId = $this->resolveCurrencyCompanyId($meta['companyId']);
+        $currencyCode = CurrencyService::code($currencyCompanyId);
+
+        $summary = [
+            'total' => $all->count(),
+            'completed' => $all->where('status', 'completed')->count(),
+            'in_progress' => $all->whereIn('status', ['approved', 'in_progress', 'clearance_pending', 'exit_interview_pending', 'settlement_pending'])->count(),
+            'pending_approval' => $all->where('status', 'pending_approval')->count(),
+            'exit_interviews' => $all->filter(fn($r) => (bool) $r->exitInterview)->count(),
+        ];
+
+        $pdf = Pdf::loadView('reports.offboarding', [
+            'requests' => $all,
+            'summary' => $summary,
+            'year' => $meta['year'],
+            'startDate' => $meta['year'] . '-01-01',
+            'endDate' => $meta['year'] . '-12-31',
+            'currencyCode' => $currencyCode,
+            'settings' => $this->getReportSettings(),
+        ])->setPaper('a4', 'landscape');
+
+        return $pdf->download('offboarding_report_' . now()->format('YmdHis') . '.pdf');
+    }
+
     public function offboardingExportExcel(Request $request)
     {
         $user = auth()->user();
